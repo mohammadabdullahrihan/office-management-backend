@@ -1,0 +1,46 @@
+import { Router } from 'express';
+import { register, login, refresh, logout, me, changePassword } from '../controllers/auth.controller';
+import {
+  getRegistrationOptions,
+  verifyRegistration,
+  listCredentials,
+  deleteCredential,
+  getLoginOptions,
+  verifyLogin,
+} from '../controllers/webauthn.controller';
+import { authenticate } from '../middleware/auth';
+import { requireRole } from '../middleware/rbac';
+import { requireDb } from '../middleware/requireDb';
+import { validateBody } from '../middleware/validate';
+import {
+  registerSchema,
+  loginSchema,
+  refreshSchema,
+  changePasswordSchema,
+} from '../validators/auth.validators';
+
+const router = Router();
+
+router.post('/register', authenticate, requireRole('admin'), requireDb, validateBody(registerSchema), register);
+router.post('/login', requireDb, validateBody(loginSchema), login);
+router.post('/refresh', requireDb, validateBody(refreshSchema), refresh);
+router.post('/logout', authenticate, logout);
+router.get('/me', authenticate, requireDb, me);
+router.post(
+  '/change-password',
+  authenticate,
+  requireDb,
+  validateBody(changePasswordSchema),
+  changePassword
+);
+
+// Biometric / passkey login (WebAuthn) — register/manage credentials while
+// signed in; the login/* pair below is public, it's how you sign IN.
+router.post('/webauthn/register/options', authenticate, requireDb, getRegistrationOptions);
+router.post('/webauthn/register/verify', authenticate, requireDb, verifyRegistration);
+router.get('/webauthn/credentials', authenticate, requireDb, listCredentials);
+router.delete('/webauthn/credentials/:id', authenticate, requireDb, deleteCredential);
+router.post('/webauthn/login/options', requireDb, getLoginOptions);
+router.post('/webauthn/login/verify', requireDb, verifyLogin);
+
+export default router;

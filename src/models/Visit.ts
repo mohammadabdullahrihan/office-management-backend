@@ -1,0 +1,34 @@
+import { Schema, model, Document, Types } from 'mongoose';
+
+export interface IVisit extends Document {
+  _id: Types.ObjectId;
+  taskId: Types.ObjectId;
+  userId: Types.ObjectId;
+  lat: number;
+  lng: number;
+  address?: string;
+  note?: string;
+  imageUrl?: string;
+  timestamp: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const visitSchema = new Schema<IVisit>(
+  {
+    taskId: { type: Schema.Types.ObjectId, ref: 'Task', required: true },
+    userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    lat: { type: Number, required: true },
+    lng: { type: Number, required: true },
+    address: { type: String, trim: true },
+    note: { type: String, trim: true },
+    imageUrl: { type: String },
+    timestamp: { type: Date, default: Date.now },
+  },
+  { timestamps: true }
+);
+
+visitSchema.index({ taskId: 1, timestamp: -1 });
+visitSchema.index({ userId: 1, timestamp: -1 });
+
+export const Visit = model<IVisit>('Visit', visitSchema);

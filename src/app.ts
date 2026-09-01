@@ -1,0 +1,64 @@
+import path from 'path';
+import express, { Application, Request, Response } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import morgan from 'morgan';
+import { env } from './config/env';
+import { isDbConnected } from './config/db';
+import apiRoutes from './routes';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+
+export function createApp(): Application {
+  const app = express();
+
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: env.corsOrigin,
+      credentials: true,
+    })
+  );
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ extended: true }));
+  app.use(morgan(env.nodeEnv === 'production' ? 'combined' : 'dev'));
+
+  // Serve locally-stored uploads. `src/app.ts` and the compiled `dist/app.js`
+  // are both exactly one directory below the project root, so `../uploads`
+  // resolves correctly in both `npm run dev` (tsx) and `npm run build && npm start`.
+  //
+  // helmet()'s default Cross-Origin-Resource-Policy is `same-origin`, which
+  // blocks the frontend (a different origin, e.g. localhost:5173) from
+  // loading these as <img src> — the browser throws
+  // ERR_BLOCKED_BY_RESPONSE.NotSameOrigin even though the request itself
+  // succeeds. Relax it to `cross-origin` for this one static route only
+  // (uploaded files are meant to be publicly loadable); every other route
+  // keeps helmet's stricter default.
+  app.use(
+    '/uploads',
+    (_req, res, next) => {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      next();
+    },
+    express.static(path.join(__dirname, '../uploads'))
+  );
+
+  // Health check — always available, reports DB connectivity without requiring it.
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.status(200).json({
+      success: true,
+      message: 'Fieldwise API is running',
+      data: {
+        status: 'ok',
+        dbConnected: isDbConnected(),
+        timestamp: new Date().toISOString(),
+      },
+    });
+  });
+
+  app.use('/api', apiRoutes);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}

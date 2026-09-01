@@ -1,0 +1,271 @@
+import { Request, Response } from 'express';
+import { FilterQuery, Types } from 'mongoose';
+import { User, IUser } from '../models/User';
+import { Task } from '../models/Task';
+import { Attendance, IAttendance } from '../models/Attendance';
+import { Visit, IVisit } from '../models/Visit';
+import { asyncHandler } from '../utils/asyncHandler';
+import { sendSuccess } from '../utils/ApiResponse';
+
+export type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+interface ReportMetrics {
+  tasksCompleted: number;
+  attendanceRate: number;
+  visits: number;
+  hoursLogged: number;
+}
+
+function resolveDateRange(period: ReportPeriod, from?: string, to?: string): { start: Date; end: Date } {
+  if (from && to) {
+    return { start: new Date(from), end: new Date(to) };
+  }
+  const end = new Date();
+  const start = new Date();
+  switch (period) {
+    case 'daily':
+      start.setHours(0, 0, 0, 0);
+      break;
+    case 'weekly':
+      start.setDate(start.getDate() - 7);
+      break;
+    case 'monthly':
+      start.setMonth(start.getMonth() - 1);
+      break;
+    case 'yearly':
+      start.setFullYear(start.getFullYear() - 1);
+      break;
+    default:
+      start.setDate(start.getDate() - 7);
+  }
+  return { start, end };
+}
+
+/**
+ * Aggregates the four report metrics for one date range + scope.
+ * `attendanceRate` is the share of attendance records in range with
+ * status 'present' (on-time, full day) — a proxy, not a literal
+ * headcount-vs-expected-working-days rate (we don't model holidays/leave
+ * here yet). `hoursLogged` sums checkOut-checkIn for records that have
+ * both timestamps.
+ */
+async function computeMetrics(
+  start: Date,
+  end: Date,
+  userIds: string[] | undefined
+): Promise<ReportMetrics> {
+  const taskFilter: Record<string, unknown> = { updatedAt: { $gte: start, $lte: end } };
+  if (userIds) taskFilter.assignedTo = { $in: userIds };
+
+  const attendanceFilter: FilterQuery<IAttendance> = { checkIn: { $gte: start, $lte: end } };
+  if (userIds) attendanceFilter.userId = { $in: userIds };
+
+  const visitFilter: FilterQuery<IVisit> = { timestamp: { $gte: start, $lte: end } };
+  if (userIds) visitFilter.userId = { $in: userIds };
+
+  const [completedTasks, totalAttendance, presentAttendance, visitsCount, hoursAgg] = await Promise.all([
+    Task.countDocuments({ ...taskFilter, status: 'done' }),
+    Attendance.countDocuments(attendanceFilter),
+    Attendance.countDocuments({ ...attendanceFilter, status: 'present' }),
+    Visit.countDocuments(visitFilter),
+    Attendance.aggregate<{ totalMs: number }>([
+      { $match: { ...attendanceFilter, checkOut: { $ne: null } } },
+      { $group: { _id: null, totalMs: { $sum: { $subtract: ['$checkOut', '$checkIn'] } } } },
+    ]),
+  ]);
+
+  return {
+    tasksCompleted: completedTasks,
+    attendanceRate: totalAttendance > 0 ? Math.round((presentAttendance / totalAttendance) * 1000) / 10 : 0,
+    visits: visitsCount,
+    hoursLogged: Math.round(((hoursAgg[0]?.totalMs ?? 0) / 3_600_000) * 10) / 10,
+  };
+}
+
+/** Splits [start, end) into sub-ranges to render as report table rows. */
+function buildBuckets(period: ReportPeriod, start: Date, end: Date): { label: string; start: Date; end: Date }[] {
+  const buckets: { label: string; start: Date; end: Date }[] = [];
+
+  if (period === 'daily') {
+    buckets.push({ label: start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), start, end });
+    return buckets;
+  }
+
+  if (period === 'weekly') {
+    const cursor = new Date(start);
+    while (cursor < end) {
+      const dayStart = new Date(cursor);
+      const dayEnd = new Date(Math.min(new Date(cursor).setHours(23, 59, 59, 999), end.getTime()));
+      buckets.push({ label: dayStart.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }), start: dayStart, end: dayEnd });
+      cursor.setDate(cursor.getDate() + 1);
+      cursor.setHours(0, 0, 0, 0);
+    }
+    return buckets;
+  }
+
+  if (period === 'monthly') {
+    const cursor = new Date(start);
+    let weekIndex = 1;
+    while (cursor < end) {
+      const weekStart = new Date(cursor);
+      const weekEnd = new Date(Math.min(new Date(cursor).setDate(cursor.getDate() + 6), end.getTime()));
+      buckets.push({ label: `Week ${weekIndex}`, start: weekStart, end: weekEnd });
+      cursor.setDate(cursor.getDate() + 7);
+      weekIndex += 1;
+    }
+    return buckets;
+  }
+
+  // yearly -> one bucket per calendar month
+  const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
+  while (cursor < end) {
+    const monthStart = new Date(Math.max(cursor.getTime(), start.getTime()));
+    const monthEndRaw = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0, 23, 59, 59, 999);
+    const monthEnd = new Date(Math.min(monthEndRaw.getTime(), end.getTime()));
+    buckets.push({ label: monthStart.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }), start: monthStart, end: monthEnd });
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  return buckets;
+}
+
+/**
+ * GET /api/reports/:period (daily|weekly|monthly|yearly)
+ * query: from, to, teamId, userId — admin & moderator only.
+ */
+export function buildReportHandler(period: ReportPeriod) {
+  return asyncHandler(async (req: Request, res: Response) => {
+    const { from, to, teamId, userId } = req.query as {
+      from?: string;
+      to?: string;
+      teamId?: string;
+      userId?: string;
+    };
+
+    const { start, end } = resolveDateRange(period, from, to);
+
+    let userIds: string[] | undefined;
+    const effectiveTeamId = req.user!.role === 'moderator' ? req.user!.teamId : teamId;
+    if (effectiveTeamId) {
+      userIds = (await User.find({ teamId: effectiveTeamId }).distinct('_id')).map((id: Types.ObjectId) => String(id));
+    }
+    if (userId) {
+      userIds = userIds ? userIds.filter((id) => id === userId) : [userId];
+    }
+
+    const buckets = buildBuckets(period, start, end);
+    const [summary, rows] = await Promise.all([
+      computeMetrics(start, end, userIds),
+      Promise.all(
+        buckets.map(async (bucket) => ({
+          label: bucket.label,
+          ...(await computeMetrics(bucket.start, bucket.end, userIds)),
+        }))
+      ),
+    ]);
+
+    sendSuccess(
+      res,
+      {
+        period,
+        range: { from: start.toISOString(), to: end.toISOString() },
+        filters: { teamId: effectiveTeamId || null, userId: userId || null },
+        summary,
+        rows,
+      },
+      `${period[0].toUpperCase()}${period.slice(1)} report`
+    );
+  });
+}
+
+export const dailyReport = buildReportHandler('daily');
+export const weeklyReport = buildReportHandler('weekly');
+export const monthlyReport = buildReportHandler('monthly');
+export const yearlyReport = buildReportHandler('yearly');
+
+const SCORECARD_DEFAULT_DAYS = 30;
+
+export interface ScorecardRow {
+  userId: string;
+  name: string;
+  avatarUrl: string | null;
+  tasksAssigned: number;
+  tasksCompleted: number;
+  completionRate: number;
+  attendanceRecords: number;
+  presentCount: number;
+  lateCount: number;
+  punctualityRate: number;
+  visitsCount: number;
+}
+
+/**
+ * GET /api/reports/scorecards
+ * query: from, to, teamId — admin & moderator only.
+ *
+ * One row per active employee in scope. `completionRate` uses the same
+ * task-scoping convention as computeMetrics() above (assignedTo + updatedAt
+ * in range, not createdAt) for consistency with the rest of this file.
+ * `punctualityRate` deliberately excludes 'late' (and 'early_checkout') from
+ * "present" — unlike the dashboard's attendance-trend convention where
+ * present folds in early_checkout — because punctuality specifically
+ * measures on-time-and-full-day, not just "showed up". Rates are always a
+ * number (0 when the denominator is 0), never null/NaN: a scorecard with no
+ * activity is legitimately "0%", there's no missing-baseline ambiguity like
+ * the dashboard's delta calculations.
+ */
+export const getScorecards = asyncHandler(async (req: Request, res: Response) => {
+  const { from, to, teamId } = req.query as { from?: string; to?: string; teamId?: string };
+
+  let start: Date;
+  let end: Date;
+  if (from && to) {
+    start = new Date(from);
+    end = new Date(to);
+  } else {
+    end = new Date();
+    start = new Date();
+    start.setDate(start.getDate() - SCORECARD_DEFAULT_DAYS);
+  }
+
+  const effectiveTeamId = req.user!.role === 'moderator' ? req.user!.teamId : teamId;
+
+  const userFilter: FilterQuery<IUser> = { role: 'employee', status: 'active' };
+  if (effectiveTeamId) userFilter.teamId = effectiveTeamId;
+
+  const employees = await User.find(userFilter).select('_id name avatarUrl').lean();
+
+  const scorecards: ScorecardRow[] = await Promise.all(
+    employees.map(async (emp) => {
+      const userId = String(emp._id);
+      const taskFilter = { assignedTo: userId, updatedAt: { $gte: start, $lte: end } };
+      const attendanceFilter: FilterQuery<IAttendance> = { userId, checkIn: { $gte: start, $lte: end } };
+      const visitFilter: FilterQuery<IVisit> = { userId, timestamp: { $gte: start, $lte: end } };
+
+      const [tasksAssigned, tasksCompleted, attendanceRecords, presentCount, lateCount, visitsCount] =
+        await Promise.all([
+          Task.countDocuments(taskFilter),
+          Task.countDocuments({ ...taskFilter, status: 'done' }),
+          Attendance.countDocuments(attendanceFilter),
+          Attendance.countDocuments({ ...attendanceFilter, status: 'present' }),
+          Attendance.countDocuments({ ...attendanceFilter, status: 'late' }),
+          Visit.countDocuments(visitFilter),
+        ]);
+
+      return {
+        userId,
+        name: emp.name as string,
+        avatarUrl: (emp.avatarUrl as string) || null,
+        tasksAssigned,
+        tasksCompleted,
+        completionRate: tasksAssigned > 0 ? Math.round((tasksCompleted / tasksAssigned) * 1000) / 10 : 0,
+        attendanceRecords,
+        presentCount,
+        lateCount,
+        punctualityRate: attendanceRecords > 0 ? Math.round((presentCount / attendanceRecords) * 1000) / 10 : 0,
+        visitsCount,
+      };
+    })
+  );
+
+  sendSuccess(res, scorecards, 'Employee scorecards');
+});

@@ -1,0 +1,235 @@
+import { Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
+import { FilterQuery, Types } from 'mongoose';
+import { User, IUser } from '../models/User';
+import { asyncHandler } from '../utils/asyncHandler';
+import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
+import { ApiError } from '../utils/ApiError';
+import { getPagination } from '../utils/pagination';
+import { logActivity } from '../utils/activityLog';
+import { generateTempPassword } from '../utils/password';
+import { CreateUserInput, UpdateUserInput, importUserRowSchema } from '../validators/user.validators';
+
+const SALT_ROUNDS = 10;
+const BULK_IMPORT_MAX_ROWS = 200;
+
+/**
+ * GET /api/users — admin sees everyone, moderator sees only own team,
+ * employee is not allowed (route is guarded separately for write ops).
+ */
+export const listUsers = asyncHandler(async (req: Request, res: Response) => {
+  const { page, limit, skip } = getPagination(req);
+  const filter: FilterQuery<IUser> = {};
+
+  if (req.user!.role === 'moderator') {
+    filter.teamId = req.user!.teamId;
+  }
+
+  if (req.query.role) filter.role = req.query.role;
+  if (req.query.teamId) filter.teamId = req.query.teamId;
+  if (req.query.status) filter.status = req.query.status;
+
+  const [items, total] = await Promise.all([
+    User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('teamId', 'name'),
+    User.countDocuments(filter),
+  ]);
+
+  sendPaginated(res, { items, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
+});
+
+/** GET /api/users/:id */
+export const getUser = asyncHandler(async (req: Request, res: Response) => {
+  const user = await User.findById(req.params.id).populate('teamId', 'name');
+  if (!user) throw ApiError.notFound('User not found');
+
+  // teamId is populated above (so the API can return the team's name, not just
+  // its raw ObjectId) — extract the id from either shape before comparing.
+  const userTeamId = (user.teamId as unknown as { _id?: Types.ObjectId })?._id ?? user.teamId;
+  if (req.user!.role === 'moderator' && String(userTeamId) !== String(req.user!.teamId)) {
+    throw ApiError.forbidden('You can only view users in your own team');
+  }
+
+  sendSuccess(res, { user }, 'User fetched');
+});
+
+/** POST /api/users — admin only. */
+export const createUser = asyncHandler(async (req: Request, res: Response) => {
+  const { name, email, phone, password, role, teamId, status, avatarUrl } = req.body as CreateUserInput;
+
+  const existing = await User.findOne({ email });
+  if (existing) throw ApiError.conflict('A user with this email already exists');
+
+  const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+  const user = await User.create({
+    name,
+    email,
+    phone,
+    passwordHash,
+    role,
+    teamId: teamId || null,
+    status,
+    avatarUrl,
+  });
+
+  await logActivity(req.user!.id, 'user.create', `User:${user._id}`, { email, role });
+
+  sendSuccess(res, { user }, 'User created successfully', 201);
+});
+
+/**
+ * PATCH /api/users/:id — admin: full access to anyone. Moderator: full
+ * access within their own team. Anyone (including employees, who have no
+ * other write access to /users at all): may always update their *own*
+ * record, but only name/phone/avatarUrl — not email, role, status, teamId
+ * or password (password goes through the dedicated, current-password-
+ * verifying POST /api/auth/change-password instead).
+ */
+export const updateUser = asyncHandler(async (req: Request, res: Response) => {
+  const body = req.body as UpdateUserInput;
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('User not found');
+
+  const isSelf = req.user!.id === String(user._id);
+  const isPrivileged = req.user!.role === 'admin' || req.user!.role === 'moderator';
+
+  if (!isSelf && !isPrivileged) {
+    throw ApiError.forbidden('You do not have permission to update this user');
+  }
+  if (isSelf && !isPrivileged) {
+    const restrictedFields = (['email', 'role', 'status', 'teamId', 'password'] as const).filter(
+      (field) => body[field] !== undefined
+    );
+    if (restrictedFields.length > 0) {
+      throw ApiError.forbidden('You can only update your name, phone and photo');
+    }
+  }
+  if (isPrivileged && !isSelf && req.user!.role === 'moderator' && String(user.teamId) !== String(req.user!.teamId)) {
+    throw ApiError.forbidden('You can only update users in your own team');
+  }
+
+  if (body.email && body.email !== user.email) {
+    const existing = await User.findOne({ email: body.email });
+    if (existing) throw ApiError.conflict('A user with this email already exists');
+    user.email = body.email;
+  }
+
+  if (body.name !== undefined) user.name = body.name;
+  if (body.phone !== undefined) user.phone = body.phone;
+  if (body.avatarUrl !== undefined) user.avatarUrl = body.avatarUrl;
+  if (body.teamId !== undefined) user.teamId = body.teamId ? new Types.ObjectId(body.teamId) : null;
+  if (body.status !== undefined) user.status = body.status;
+  // Only admin may change role (isPrivileged-only fields are also blocked above for a self-update).
+  if (body.role !== undefined && req.user!.role === 'admin') user.role = body.role;
+  if (body.password) user.passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
+
+  await user.save();
+
+  await logActivity(req.user!.id, 'user.update', `User:${user._id}`, { fields: Object.keys(body) });
+
+  // Same populate-before-responding note as tasks.controller.ts's updateTask
+  // — this response feeds the frontend's user-store update directly
+  // (setUser(updated) on Settings/Profile's account card), so an
+  // unpopulated teamId here would blank out the "Team" line after any edit.
+  await user.populate('teamId', 'name');
+
+  sendSuccess(res, { user }, 'User updated successfully');
+});
+
+interface BulkImportCreated {
+  email: string;
+  name: string;
+  tempPassword: string;
+}
+
+interface BulkImportFailed {
+  row: number;
+  email: string;
+  reason: string;
+}
+
+/**
+ * POST /api/users/bulk-import — admin only. Body: { users: [{name, email,
+ * phone?, role, teamId?}] }, capped at 200 rows. Each row is validated and
+ * created independently — a bad row (invalid shape, duplicate email against
+ * an existing user or another row earlier in the same batch) is recorded in
+ * `failed` without aborting the rest of the batch. Always responds 200 with
+ * both `created` and `failed` arrays, even if every row failed — this is a
+ * partial-success report, not an all-or-nothing transaction.
+ */
+export const bulkImportUsers = asyncHandler(async (req: Request, res: Response) => {
+  const rows = req.body?.users;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw ApiError.badRequest('users must be a non-empty array');
+  }
+  if (rows.length > BULK_IMPORT_MAX_ROWS) {
+    throw ApiError.badRequest(`A single import is capped at ${BULK_IMPORT_MAX_ROWS} rows`);
+  }
+
+  const created: BulkImportCreated[] = [];
+  const failed: BulkImportFailed[] = [];
+  // Emails already committed to `created` in this batch, so a later row that
+  // reuses one is caught as a duplicate without another DB round-trip.
+  const emailsInBatch = new Set<string>();
+
+  for (let i = 0; i < rows.length; i++) {
+    const rowNumber = i + 1;
+    const rawRow = rows[i] as Record<string, unknown> | undefined;
+    const emailForReport = typeof rawRow?.email === 'string' ? rawRow.email : '';
+
+    const parsed = importUserRowSchema.safeParse(rawRow);
+    if (!parsed.success) {
+      const reason = parsed.error.issues.map((issue) => issue.message).join('; ');
+      failed.push({ row: rowNumber, email: emailForReport, reason });
+      continue;
+    }
+
+    const { name, email, phone, role, teamId } = parsed.data;
+    const normalizedEmail = email.toLowerCase();
+
+    if (emailsInBatch.has(normalizedEmail)) {
+      failed.push({ row: rowNumber, email, reason: 'Duplicate email within this import batch' });
+      continue;
+    }
+
+    try {
+      const existing = await User.findOne({ email: normalizedEmail });
+      if (existing) {
+        failed.push({ row: rowNumber, email, reason: 'A user with this email already exists' });
+        continue;
+      }
+
+      const tempPassword = generateTempPassword();
+      const passwordHash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
+      const user = await User.create({
+        name,
+        email,
+        phone,
+        passwordHash,
+        role,
+        teamId: teamId || null,
+        status: 'active',
+      });
+
+      await logActivity(req.user!.id, 'user.create', `User:${user._id}`, { email, role, via: 'bulk-import' });
+
+      emailsInBatch.add(normalizedEmail);
+      created.push({ email, name, tempPassword });
+    } catch (error) {
+      failed.push({ row: rowNumber, email, reason: (error as Error).message || 'Failed to create user' });
+    }
+  }
+
+  sendSuccess(res, { created, failed }, 'Bulk import processed');
+});
+
+/** DELETE /api/users/:id — admin only. */
+export const deleteUser = asyncHandler(async (req: Request, res: Response) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('User not found');
+
+  await user.deleteOne();
+
+  await logActivity(req.user!.id, 'user.delete', `User:${req.params.id}`);
+
+  sendSuccess(res, {}, 'User deleted successfully');
+});
