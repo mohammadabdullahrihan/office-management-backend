@@ -12,6 +12,17 @@ let hasWarned = false;
  * `isDbConnected()` and return a 503 instead of crashing.
  */
 export async function connectDB(): Promise<void> {
+  // Serverless (Vercel) warm-start guard: `api/index.ts` already memoizes
+  // the app/connect promise at module scope for a warm container, but this
+  // is a second, cheaper line of defense in case connectDB() is ever called
+  // again on an already-connected mongoose instance (readyState 1 = connected,
+  // 2 = connecting) — calling mongoose.connect() again in that state is
+  // wasted work at best and a redundant-connection warning at worst.
+  if (mongoose.connection.readyState === 1 || mongoose.connection.readyState === 2) {
+    hasConnected = mongoose.connection.readyState === 1;
+    return;
+  }
+
   if (!isDbConfigured()) {
     if (!hasWarned) {
       // eslint-disable-next-line no-console

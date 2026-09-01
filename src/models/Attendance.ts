@@ -16,6 +16,14 @@ export interface IAttendance extends Document {
   checkOut?: Date | null;
   checkInLocation?: IGeoLocation;
   checkOutLocation?: IGeoLocation;
+  /**
+   * Optional selfie captured at check-in time (per plan.md 5.2's "সেলফি/ফেস
+   * ভেরিফিকেশন — চেক-ইনের সময় প্রতারণা রোধে"). Purely an add-on: never
+   * required, never automatically verified against anything — it's a photo
+   * an admin/moderator can glance at from the attendance record, the same
+   * trust model as a visit's `imageUrl`.
+   */
+  selfieUrl?: string;
   status: AttendanceStatus;
   /**
    * Dedup marker for the "late check-in" scheduled reminder (see
@@ -44,6 +52,7 @@ const attendanceSchema = new Schema<IAttendance>(
     checkOut: { type: Date, default: null },
     checkInLocation: { type: geoLocationSchema },
     checkOutLocation: { type: geoLocationSchema },
+    selfieUrl: { type: String },
     status: { type: String, enum: ['present', 'late', 'early_checkout'], default: 'present' },
     notifiedLate: { type: Boolean, default: false },
   },

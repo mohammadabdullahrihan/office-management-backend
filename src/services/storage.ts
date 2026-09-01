@@ -76,6 +76,16 @@ async function saveToCloudinary(file: Express.Multer.File): Promise<SavedUpload>
 }
 
 async function saveToLocalDisk(file: Express.Multer.File): Promise<SavedUpload> {
+  // Vercel (and most serverless hosts) ship a read-only deployment bundle —
+  // `UPLOAD_DIR` lives inside it, so this write would fail with a cryptic
+  // EROFS/ENOENT deep in fs internals. Fail loudly and actionably instead:
+  // the fix is always "set CLOUDINARY_URL", never a code change here.
+  if (process.env.VERCEL) {
+    throw new Error(
+      'Local disk uploads are not supported on Vercel (read-only filesystem). Set the CLOUDINARY_URL environment variable — see .env.example.'
+    );
+  }
+
   await fs.mkdir(UPLOAD_DIR, { recursive: true });
 
   const filename = `${randomUUID()}-${sanitizeFilename(file.originalname)}`;

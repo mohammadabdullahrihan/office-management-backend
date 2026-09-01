@@ -2,6 +2,7 @@ import * as cron from 'node-cron';
 import { Types } from 'mongoose';
 import { Task } from '../models/Task';
 import { Attendance } from '../models/Attendance';
+import { Visit } from '../models/Visit';
 import { User } from '../models/User';
 import { Team } from '../models/Team';
 import { Notification, NotificationType } from '../models/Notification';
@@ -42,8 +43,25 @@ const LATE_CHECKIN_CHECK_CRON = '*/15 * * * *'; // every 15 minutes
 // already run today" (tracked via ReminderLog, so it's restart-safe too).
 const MISSED_CHECKIN_TICK_CRON = '*/10 * * * *'; // every 10 minutes
 
-/** Registers all reminder cron jobs. Safe to call once at process startup. */
+/**
+ * Registers all reminder cron jobs. Safe to call once at process startup.
+ *
+ * `node-cron` needs a long-lived Node process to fire its interval — that's
+ * true for `npm start`/`npm run dev` (server.ts keeps a process alive), but
+ * NOT true for a Vercel serverless function, which is spun up per-request
+ * and frozen/torn down between them. Registering the cron there would be a
+ * silent no-op at best (the interval never gets a chance to fire again once
+ * the container freezes) so it's skipped entirely when `VERCEL` is set —
+ * `runAllReminderChecks()` below is the serverless equivalent, meant to be
+ * triggered externally on a schedule (see controllers/cron.controller.ts).
+ */
 export function startReminderScheduler(): void {
+  if (process.env.VERCEL) {
+    // eslint-disable-next-line no-console
+    console.log('[reminders] Running on Vercel — skipping in-process scheduler. Use POST /api/cron/reminders on an external schedule instead.');
+    return;
+  }
+
   cron.schedule(DEADLINE_CHECK_CRON, () => {
     void runGuarded('deadline reminders', checkDeadlineReminders);
   });
@@ -62,6 +80,22 @@ export function startReminderScheduler(): void {
       `late check-ins: "${LATE_CHECKIN_CHECK_CRON}", ` +
       `missed check-ins: "${MISSED_CHECKIN_TICK_CRON}" (gated on Settings-driven cutoff, weekdays only)`
   );
+}
+
+/**
+ * Runs all three reminder checks once, back-to-back. The serverless
+ * equivalent of what `startReminderScheduler()`'s three separate cron
+ * intervals do over time — meant to be called from an externally-triggered
+ * endpoint (POST /api/cron/reminders), not on a timer of its own. Each check
+ * is already idempotent/dedup-safe (see their own doc comments), so calling
+ * all three on one shared schedule instead of three independent ones just
+ * means some categories get checked more often than their "native" interval
+ * — harmless, since a no-op check (nothing due) is cheap.
+ */
+export async function runAllReminderChecks(): Promise<void> {
+  await runGuarded('deadline reminders', checkDeadlineReminders);
+  await runGuarded('late check-in reminders', checkLateCheckinReminders);
+  await runGuarded('missed check-in reminders', checkMissedCheckinReminders);
 }
 
 /** Runs a check function, but only when the DB is actually connected, and never lets it crash the process. */
@@ -176,7 +210,18 @@ async function checkDeadlineReminders(): Promise<void> {
   }
 
   for (const task of overdue) {
-    await notifyTaskDeadline(task.assignedTo, task.createdBy, 'Task overdue', `"${task.title}" is overdue.`);
+    // A task with zero logged site visits by its deadline is a stronger
+    // signal than "overdue" alone (per plan.md 5.5's "নির্ধারিত সময়ে ভিজিট
+    // না দিলে" admin alert) — reuses this same cron/dedup pass rather than a
+    // separate job, since "overdue" is already the trigger condition we
+    // need and a task can only fire this once (overdueReminderSentAt).
+    // eslint-disable-next-line no-await-in-loop
+    const visitCount = await Visit.countDocuments({ taskId: task._id });
+    const body =
+      visitCount === 0
+        ? `"${task.title}" is overdue and has no site visit logged yet.`
+        : `"${task.title}" is overdue.`;
+    await notifyTaskDeadline(task.assignedTo, task.createdBy, 'Task overdue', body);
     task.overdueReminderSentAt = now;
     await task.save();
   }

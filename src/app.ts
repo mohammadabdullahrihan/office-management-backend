@@ -7,6 +7,7 @@ import { env } from './config/env';
 import { isDbConnected } from './config/db';
 import apiRoutes from './routes';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { apiLimiter } from './middleware/rateLimit';
 
 export function createApp(): Application {
   const app = express();
@@ -14,7 +15,18 @@ export function createApp(): Application {
   app.use(helmet());
   app.use(
     cors({
-      origin: env.corsOrigin,
+      // CORS_ORIGIN can list more than one allowed origin (comma-separated —
+      // see config/env.ts) — e.g. a Netlify custom domain plus its
+      // *.netlify.app subdomain. `origin` undefined means no Origin header
+      // at all (curl, server-to-server, same-origin requests), which is
+      // always allowed; anything present must match the allowlist exactly.
+      origin(origin, callback) {
+        if (!origin || env.corsOrigins.includes(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error(`CORS: origin not allowed: ${origin}`));
+      },
       credentials: true,
     })
   );
@@ -55,7 +67,7 @@ export function createApp(): Application {
     });
   });
 
-  app.use('/api', apiRoutes);
+  app.use('/api', apiLimiter, apiRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

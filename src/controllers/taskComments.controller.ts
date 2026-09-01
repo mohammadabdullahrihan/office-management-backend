@@ -8,12 +8,14 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
+import { assertTaskAccess } from './tasks.controller';
 import { CreateCommentInput } from '../validators/task.validators';
 
 /** GET /api/tasks/:id/comments */
 export const listComments = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
 
   const { page, limit, skip } = getPagination(req);
   const filter = { taskId: req.params.id };
@@ -30,6 +32,7 @@ export const listComments = asyncHandler(async (req: Request, res: Response) => 
 export const createComment = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
 
   const { text, mentions } = req.body as CreateCommentInput;
 

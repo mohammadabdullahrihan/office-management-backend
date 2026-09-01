@@ -8,6 +8,9 @@ const locationSchema = z.object({
 export const checkInSchema = z.object({
   type: z.enum(['office', 'field']).default('office'),
   location: locationSchema.optional(),
+  // Optional selfie — see Attendance.ts's `selfieUrl` doc comment. Uploaded
+  // separately via POST /api/uploads first; only the resulting URL is sent here.
+  selfieUrl: z.string().optional(),
 });
 
 export const checkOutSchema = z.object({

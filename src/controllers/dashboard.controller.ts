@@ -9,37 +9,13 @@ import { ActivityLog } from '../models/ActivityLog';
 import { LeaveRequest } from '../models/LeaveRequest';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
+import { describeAction, describeTarget } from '../utils/activityLabels';
+import { computeTeamStats } from '../utils/teamStats';
 
 const TREND_DAYS = 7;
 const RECENT_ACTIVITY_LIMIT = 8;
 const UPCOMING_DEADLINES_LIMIT = 5;
 const KANBAN_STATUSES: TaskStatus[] = ['todo', 'in_progress', 'review', 'done'];
-
-// Keys match the exact `action` string each controller passes to
-// logActivity() — see grep across src/controllers/*.ts before editing this.
-// 'leave.review' is intentionally absent: it's ambiguous between approved
-// and rejected, so buildRecentActivity() resolves it from meta.status instead.
-const ACTION_LABELS: Record<string, string> = {
-  'auth.login': 'signed in',
-  'auth.logout': 'signed out',
-  'user.register': 'joined the workspace',
-  'user.create': 'added a new team member',
-  'user.update': 'updated a team member',
-  'user.delete': 'removed a team member',
-  'team.create': 'created a team',
-  'team.update': 'updated a team',
-  'task.create': 'created a task',
-  'task.update': 'updated a task',
-  'task.delete': 'deleted a task',
-  'task.comment': 'commented on a task',
-  'task.visit': 'logged a site visit',
-  'attendance.checkin': 'checked in',
-  'attendance.checkout': 'checked out',
-  'leave.request': 'requested leave',
-  'auth.webauthn_register': 'registered a device for biometric login',
-  'auth.webauthn_remove': 'removed a biometric login device',
-  'auth.login_webauthn': 'signed in with biometrics',
-};
 
 // Only used where a fair like-for-like baseline actually exists (see call
 // sites) — never fabricated. Returns null (not 0, not "+Infinity%") when
@@ -208,22 +184,13 @@ async function buildRecentActivity(scopedUserIds: Types.ObjectId[] | null) {
 
   return logs.map((log) => {
     const meta = (log.meta ?? {}) as Record<string, unknown>;
-    const readableTarget = typeof meta.title === 'string' ? meta.title : typeof meta.name === 'string' ? meta.name : '';
     const actor = log.actorId as unknown as { _id: Types.ObjectId; name: string } | null;
-
-    // 'leave.review' logs one action for both approve and reject — the
-    // human-readable label depends on meta.status, so it can't live in the
-    // static ACTION_LABELS map.
-    let action: string = ACTION_LABELS[log.action] ?? log.action;
-    if (log.action === 'leave.review') {
-      action = meta.status === 'approved' ? 'approved a leave request' : 'rejected a leave request';
-    }
 
     return {
       _id: log._id,
       actor: actor ? { name: actor.name } : null,
-      action,
-      target: readableTarget,
+      action: describeAction(log.action, meta),
+      target: describeTarget(log.target, meta, { genericFallback: false }) ?? '',
       timestamp: log.timestamp,
     };
   });
@@ -261,19 +228,11 @@ async function buildTeamPerformance(scopedTeamId: string | null) {
 
   return Promise.all(
     teams.map(async (team) => {
-      const memberIds = await User.find({ teamId: team._id }).distinct('_id');
-      const [totalTasks, completedTasks] = await Promise.all([
-        Task.countDocuments({ assignedTo: { $in: memberIds } }),
-        Task.countDocuments({ assignedTo: { $in: memberIds }, status: 'done' }),
-      ]);
-      const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 1000) / 10 : 0;
+      const stats = await computeTeamStats(team._id);
       return {
         teamId: team._id.toString(),
         teamName: team.name,
-        memberCount: memberIds.length,
-        totalTasks,
-        completedTasks,
-        completionRate,
+        ...stats,
       };
     })
   );

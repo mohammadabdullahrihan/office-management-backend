@@ -1,0 +1,33 @@
+import { Request, Response } from 'express';
+import { asyncHandler } from '../utils/asyncHandler';
+import { sendSuccess } from '../utils/ApiResponse';
+import { ApiError } from '../utils/ApiError';
+import { env } from '../config/env';
+import { runAllReminderChecks } from '../services/reminders';
+
+/**
+ * POST /api/cron/reminders — the serverless stand-in for
+ * `startReminderScheduler()`'s in-process node-cron jobs (see
+ * services/reminders.ts's doc comment for why node-cron can't run on
+ * Vercel). Meant to be hit on a schedule by Vercel Cron (see vercel.json)
+ * or any external cron service — not by a logged-in user, hence no
+ * `authenticate` middleware; instead it's gated on a shared secret so
+ * nobody else can trigger it (or spam Notification rows) by guessing the URL.
+ */
+export const runReminders = asyncHandler(async (req: Request, res: Response) => {
+  if (!env.cronSecret) {
+    throw ApiError.internal('CRON_SECRET is not configured on the server — set it before scheduling this endpoint.');
+  }
+
+  const header = req.headers.authorization;
+  const bearer = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined;
+  const provided = bearer || (req.query.secret as string | undefined);
+
+  if (provided !== env.cronSecret) {
+    throw ApiError.unauthorized('Invalid or missing cron secret');
+  }
+
+  await runAllReminderChecks();
+
+  sendSuccess(res, {}, 'Reminder checks completed');
+});

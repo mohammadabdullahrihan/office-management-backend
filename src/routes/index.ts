@@ -12,6 +12,8 @@ import uploadsRoutes from './uploads.routes';
 import searchRoutes from './search.routes';
 import settingsRoutes from './settings.routes';
 import pushRoutes from './push.routes';
+import activityLogsRoutes from './activityLogs.routes';
+import cronRoutes from './cron.routes';
 
 const router = Router();
 
@@ -28,5 +30,7 @@ router.use('/dashboard', dashboardRoutes);
 router.use('/reports', reportsRoutes);
 router.use('/notifications', notificationsRoutes);
 router.use('/push', pushRoutes);
+router.use('/activity-logs', activityLogsRoutes);
+router.use('/cron', cronRoutes);
 
 export default router;

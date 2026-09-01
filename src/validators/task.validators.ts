@@ -36,6 +36,18 @@ export const createVisitSchema = z.object({
   timestamp: z.coerce.date().optional(),
 });
 
+export const updateVisitSchema = z
+  .object({
+    lat: z.number().optional(),
+    lng: z.number().optional(),
+    address: z.string().optional(),
+    note: z.string().optional(),
+    imageUrl: z.string().nullable().optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one field must be provided',
+  });
+
 export const addChecklistItemSchema = z.object({
   text: z.string().min(1, 'Checklist item text is required'),
 });
@@ -53,5 +65,6 @@ export type CreateTaskInput = z.infer<typeof createTaskSchema>;
 export type UpdateTaskInput = z.infer<typeof updateTaskSchema>;
 export type CreateCommentInput = z.infer<typeof createCommentSchema>;
 export type CreateVisitInput = z.infer<typeof createVisitSchema>;
+export type UpdateVisitInput = z.infer<typeof updateVisitSchema>;
 export type AddChecklistItemInput = z.infer<typeof addChecklistItemSchema>;
 export type UpdateChecklistItemInput = z.infer<typeof updateChecklistItemSchema>;

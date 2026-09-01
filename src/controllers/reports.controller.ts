@@ -6,6 +6,7 @@ import { Attendance, IAttendance } from '../models/Attendance';
 import { Visit, IVisit } from '../models/Visit';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
+import { ApiError } from '../utils/ApiError';
 
 export type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
@@ -235,37 +236,113 @@ export const getScorecards = asyncHandler(async (req: Request, res: Response) =>
   const employees = await User.find(userFilter).select('_id name avatarUrl').lean();
 
   const scorecards: ScorecardRow[] = await Promise.all(
-    employees.map(async (emp) => {
-      const userId = String(emp._id);
-      const taskFilter = { assignedTo: userId, updatedAt: { $gte: start, $lte: end } };
-      const attendanceFilter: FilterQuery<IAttendance> = { userId, checkIn: { $gte: start, $lte: end } };
-      const visitFilter: FilterQuery<IVisit> = { userId, timestamp: { $gte: start, $lte: end } };
-
-      const [tasksAssigned, tasksCompleted, attendanceRecords, presentCount, lateCount, visitsCount] =
-        await Promise.all([
-          Task.countDocuments(taskFilter),
-          Task.countDocuments({ ...taskFilter, status: 'done' }),
-          Attendance.countDocuments(attendanceFilter),
-          Attendance.countDocuments({ ...attendanceFilter, status: 'present' }),
-          Attendance.countDocuments({ ...attendanceFilter, status: 'late' }),
-          Visit.countDocuments(visitFilter),
-        ]);
-
-      return {
-        userId,
-        name: emp.name as string,
-        avatarUrl: (emp.avatarUrl as string) || null,
-        tasksAssigned,
-        tasksCompleted,
-        completionRate: tasksAssigned > 0 ? Math.round((tasksCompleted / tasksAssigned) * 1000) / 10 : 0,
-        attendanceRecords,
-        presentCount,
-        lateCount,
-        punctualityRate: attendanceRecords > 0 ? Math.round((presentCount / attendanceRecords) * 1000) / 10 : 0,
-        visitsCount,
-      };
-    })
+    employees.map((emp) => computeScorecardRow(String(emp._id), emp.name as string, (emp.avatarUrl as string) || null, start, end))
   );
 
   sendSuccess(res, scorecards, 'Employee scorecards');
+});
+
+/** Shared by `getScorecards` (one row per team member) and `getMyScorecard` (one row, self). */
+async function computeScorecardRow(
+  userId: string,
+  name: string,
+  avatarUrl: string | null,
+  start: Date,
+  end: Date
+): Promise<ScorecardRow> {
+  const taskFilter = { assignedTo: userId, updatedAt: { $gte: start, $lte: end } };
+  const attendanceFilter: FilterQuery<IAttendance> = { userId, checkIn: { $gte: start, $lte: end } };
+  const visitFilter: FilterQuery<IVisit> = { userId, timestamp: { $gte: start, $lte: end } };
+
+  const [tasksAssigned, tasksCompleted, attendanceRecords, presentCount, lateCount, visitsCount] = await Promise.all([
+    Task.countDocuments(taskFilter),
+    Task.countDocuments({ ...taskFilter, status: 'done' }),
+    Attendance.countDocuments(attendanceFilter),
+    Attendance.countDocuments({ ...attendanceFilter, status: 'present' }),
+    Attendance.countDocuments({ ...attendanceFilter, status: 'late' }),
+    Visit.countDocuments(visitFilter),
+  ]);
+
+  return {
+    userId,
+    name,
+    avatarUrl,
+    tasksAssigned,
+    tasksCompleted,
+    completionRate: tasksAssigned > 0 ? Math.round((tasksCompleted / tasksAssigned) * 1000) / 10 : 0,
+    attendanceRecords,
+    presentCount,
+    lateCount,
+    punctualityRate: attendanceRecords > 0 ? Math.round((presentCount / attendanceRecords) * 1000) / 10 : 0,
+    visitsCount,
+  };
+}
+
+/**
+ * GET /api/reports/scorecards/me — any authenticated role. The same
+ * per-employee metrics `getScorecards` computes for a whole team, scoped to
+ * the caller's own userId — restores the Profile page's "my performance"
+ * card without exposing everyone else's scorecard to a plain employee (that
+ * stays Admin/Moderator-only via `getScorecards`).
+ */
+export const getMyScorecard = asyncHandler(async (req: Request, res: Response) => {
+  const { from, to } = req.query as { from?: string; to?: string };
+
+  let start: Date;
+  let end: Date;
+  if (from && to) {
+    start = new Date(from);
+    end = new Date(to);
+  } else {
+    end = new Date();
+    start = new Date();
+    start.setDate(start.getDate() - SCORECARD_DEFAULT_DAYS);
+  }
+
+  const me = await User.findById(req.user!.id).select('name avatarUrl').lean();
+  if (!me) throw ApiError.notFound('User not found');
+
+  const scorecard = await computeScorecardRow(req.user!.id, me.name as string, (me.avatarUrl as string) || null, start, end);
+
+  sendSuccess(res, scorecard, 'Your scorecard');
+});
+
+/**
+ * GET /api/reports/scorecards/:userId — admin & moderator only (moderator
+ * restricted to their own team). Same metrics as getMyScorecard, for one
+ * specific user — backs the Users page's Employee Profile drawer so an
+ * admin can see someone else's performance at a glance instead of only
+ * name/role/status/team.
+ */
+export const getUserScorecard = asyncHandler(async (req: Request, res: Response) => {
+  const { from, to } = req.query as { from?: string; to?: string };
+  const targetUserId = req.params.userId;
+
+  const target = await User.findById(targetUserId).select('name avatarUrl teamId').lean();
+  if (!target) throw ApiError.notFound('User not found');
+
+  if (req.user!.role === 'moderator' && String(target.teamId) !== String(req.user!.teamId)) {
+    throw ApiError.forbidden('You can only view scorecards for your own team');
+  }
+
+  let start: Date;
+  let end: Date;
+  if (from && to) {
+    start = new Date(from);
+    end = new Date(to);
+  } else {
+    end = new Date();
+    start = new Date();
+    start.setDate(start.getDate() - SCORECARD_DEFAULT_DAYS);
+  }
+
+  const scorecard = await computeScorecardRow(
+    targetUserId,
+    target.name as string,
+    (target.avatarUrl as string) || null,
+    start,
+    end,
+  );
+
+  sendSuccess(res, scorecard, 'User scorecard');
 });

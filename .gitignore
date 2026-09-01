@@ -6,6 +6,10 @@ dist/
 .DS_Store
 coverage/
 
+# Test-time handoff file from tests/globalSetup.ts to tests/setupEnv.ts —
+# ephemeral, only present mid-run or after an interrupted one.
+tests/.mongo-uri
+
 # Uploaded files — never commit user content, keep the directory itself
 uploads/*
 !uploads/.gitkeep

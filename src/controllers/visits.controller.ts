@@ -6,12 +6,36 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { CreateVisitInput } from '../validators/task.validators';
+import { assertTaskAccess } from './tasks.controller';
+import { CreateVisitInput, UpdateVisitInput } from '../validators/task.validators';
+
+/**
+ * Shared guard for update/delete: the visit's own logger may edit it, and so
+ * may admin/moderator (team leads correcting a field employee's entry) — but
+ * only while the parent task isn't 'done' yet, per product spec (same rule
+ * `createVisit` already enforces for adding new visits).
+ */
+function assertCanMutateVisit(
+  actorId: string,
+  actorRole: string,
+  visitUserId: { toString(): string },
+  taskStatus: string,
+): void {
+  if (taskStatus === 'done') {
+    throw ApiError.badRequest('Cannot modify a visit on a task that is already done');
+  }
+  const isOwner = visitUserId.toString() === actorId;
+  const isPrivileged = actorRole === 'admin' || actorRole === 'moderator';
+  if (!isOwner && !isPrivileged) {
+    throw ApiError.forbidden('You can only edit or delete your own site visits');
+  }
+}
 
 /** GET /api/tasks/:id/visits */
 export const listVisits = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
 
   const { page, limit, skip } = getPagination(req);
   const filter = { taskId: req.params.id };
@@ -31,6 +55,7 @@ export const listVisits = asyncHandler(async (req: Request, res: Response) => {
 export const createVisit = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
 
   if (task.status === 'done') {
     throw ApiError.badRequest('Cannot add a visit to a task that is already done');
@@ -52,4 +77,50 @@ export const createVisit = asyncHandler(async (req: Request, res: Response) => {
   await logActivity(req.user!.id, 'task.visit', `Task:${task._id}`, { visitId: visit._id });
 
   sendSuccess(res, { visit }, 'Visit recorded successfully', 201);
+});
+
+/**
+ * PATCH /api/tasks/:id/visits/:visitId — fix a mistyped note, wrong photo,
+ * or (rarely) a manually-entered pin. Not allowed once the task is 'done'.
+ */
+export const updateVisit = asyncHandler(async (req: Request, res: Response) => {
+  const task = await Task.findById(req.params.id);
+  if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
+
+  const visit = await Visit.findOne({ _id: req.params.visitId, taskId: task._id });
+  if (!visit) throw ApiError.notFound('Visit not found');
+
+  assertCanMutateVisit(req.user!.id, req.user!.role, visit.userId, task.status);
+
+  const { lat, lng, address, note, imageUrl } = req.body as UpdateVisitInput;
+  if (lat !== undefined) visit.lat = lat;
+  if (lng !== undefined) visit.lng = lng;
+  if (address !== undefined) visit.address = address;
+  if (note !== undefined) visit.note = note;
+  if (imageUrl !== undefined) visit.imageUrl = imageUrl ?? undefined;
+
+  await visit.save();
+
+  await logActivity(req.user!.id, 'task.visit_update', `Task:${task._id}`, { visitId: visit._id });
+
+  sendSuccess(res, { visit }, 'Visit updated successfully');
+});
+
+/** DELETE /api/tasks/:id/visits/:visitId — not allowed once the task is 'done'. */
+export const deleteVisit = asyncHandler(async (req: Request, res: Response) => {
+  const task = await Task.findById(req.params.id);
+  if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
+
+  const visit = await Visit.findOne({ _id: req.params.visitId, taskId: task._id });
+  if (!visit) throw ApiError.notFound('Visit not found');
+
+  assertCanMutateVisit(req.user!.id, req.user!.role, visit.userId, task.status);
+
+  await visit.deleteOne();
+
+  await logActivity(req.user!.id, 'task.visit_delete', `Task:${task._id}`, { visitId: visit._id });
+
+  sendSuccess(res, {}, 'Visit deleted successfully');
 });

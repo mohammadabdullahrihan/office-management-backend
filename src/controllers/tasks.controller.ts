@@ -2,6 +2,9 @@ import { Request, Response } from 'express';
 import { FilterQuery, Types } from 'mongoose';
 import { Task, ITask } from '../models/Task';
 import { User } from '../models/User';
+import { ActivityLog } from '../models/ActivityLog';
+import { TaskComment } from '../models/TaskComment';
+import { Visit } from '../models/Visit';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
@@ -42,14 +45,45 @@ export const listTasks = asyncHandler(async (req: Request, res: Response) => {
     Task.countDocuments(filter),
   ]);
 
-  sendPaginated(res, { items, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
+  // Comment/visit counts — the Kanban board used to have no signal at all
+  // that a card had any comments or site visits behind it without opening
+  // it. Two aggregations across this page's task ids (not one per task) so
+  // this stays cheap regardless of page size.
+  const taskIds = items.map((t) => t._id);
+  const [commentCounts, visitCounts] = await Promise.all([
+    TaskComment.aggregate<{ _id: Types.ObjectId; count: number }>([
+      { $match: { taskId: { $in: taskIds } } },
+      { $group: { _id: '$taskId', count: { $sum: 1 } } },
+    ]),
+    Visit.aggregate<{ _id: Types.ObjectId; count: number }>([
+      { $match: { taskId: { $in: taskIds } } },
+      { $group: { _id: '$taskId', count: { $sum: 1 } } },
+    ]),
+  ]);
+  const commentCountMap = new Map(commentCounts.map((c) => [c._id.toString(), c.count]));
+  const visitCountMap = new Map(visitCounts.map((c) => [c._id.toString(), c.count]));
+
+  const itemsWithCounts = items.map((task) => ({
+    ...task.toObject(),
+    commentsCount: commentCountMap.get(task._id.toString()) ?? 0,
+    visitsCount: visitCountMap.get(task._id.toString()) ?? 0,
+  }));
+
+  sendPaginated(res, { items: itemsWithCounts, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
 });
 
 /** GET /api/tasks/:id */
 export const getTask = asyncHandler(async (req: Request, res: Response) => {
-  const task = await Task.findById(req.params.id).populate('assignedTo', 'name email avatarUrl');
+  // Access-check on the *unpopulated* doc, then populate — assertTaskAccess
+  // compares `assignedTo` entries via `.toString()` against `req.user.id`
+  // (a plain hex string). Populating first turns each entry into a full
+  // User document, whose `.toString()` is `[object Object]`, not its id —
+  // that would make every employee fail this check, always 403, even on a
+  // task genuinely assigned to them.
+  const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
   assertTaskAccess(task, req);
+  await task.populate('assignedTo', 'name email avatarUrl');
   sendSuccess(res, { task }, 'Task fetched');
 });
 
@@ -150,6 +184,30 @@ export const deleteTask = asyncHandler(async (req: Request, res: Response) => {
   await logActivity(req.user!.id, 'task.delete', `Task:${req.params.id}`);
 
   sendSuccess(res, {}, 'Task deleted successfully');
+});
+
+/**
+ * GET /api/tasks/:id/activity — chronological "who changed what" timeline
+ * for one task, sourced from the same ActivityLog rows every controller in
+ * this app already writes via `logActivity()` (task.create/update/delete,
+ * task.comment, task.visit*, checklist add/update/delete). Nothing new is
+ * logged here — this just surfaces what was already being recorded, scoped
+ * to `target: "Task:<id>"` and newest-first.
+ */
+export const listTaskActivity = asyncHandler(async (req: Request, res: Response) => {
+  const task = await Task.findById(req.params.id);
+  if (!task) throw ApiError.notFound('Task not found');
+  assertTaskAccess(task, req);
+
+  const { page, limit, skip } = getPagination(req);
+  const filter = { target: `Task:${task._id}` };
+
+  const [items, total] = await Promise.all([
+    ActivityLog.find(filter).sort({ timestamp: -1 }).skip(skip).limit(limit).populate('actorId', 'name avatarUrl'),
+    ActivityLog.countDocuments(filter),
+  ]);
+
+  sendPaginated(res, { items, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
 });
 
 /**

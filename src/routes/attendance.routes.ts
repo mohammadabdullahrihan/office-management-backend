@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { checkIn, checkOut, listAttendance, listLiveLocations } from '../controllers/attendance.controller';
+import { checkIn, checkOut, listAttendance, listLiveLocations, getUserRoute } from '../controllers/attendance.controller';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { requireDb } from '../middleware/requireDb';
@@ -13,6 +13,7 @@ router.use(authenticate, requireDb);
 router.post('/check-in', validateBody(checkInSchema), checkIn);
 router.post('/check-out', validateBody(checkOutSchema), checkOut);
 router.get('/live', requireRole('admin', 'moderator'), listLiveLocations);
+router.get('/route', getUserRoute);
 router.get('/', listAttendance);
 
 export default router;

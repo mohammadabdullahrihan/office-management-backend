@@ -7,6 +7,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
+import { computeTeamStats } from '../utils/teamStats';
 import { CreateTeamInput, UpdateTeamInput } from '../validators/team.validators';
 
 /** GET /api/teams */
@@ -36,11 +37,17 @@ export const listTeams = asyncHandler(async (req: Request, res: Response) => {
   sendPaginated(res, { items: itemsWithCount, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
 });
 
-/** GET /api/teams/:id */
+/**
+ * GET /api/teams/:id — includes the same task-completion stats
+ * (memberCount/totalTasks/completedTasks/completionRate) the Overview
+ * dashboard's Team Performance chart shows, so the Team Detail drawer isn't
+ * limited to just a roster — see utils/teamStats.ts.
+ */
 export const getTeam = asyncHandler(async (req: Request, res: Response) => {
   const team = await Team.findById(req.params.id).populate('moderatorId', 'name avatarUrl');
   if (!team) throw ApiError.notFound('Team not found');
-  sendSuccess(res, { team }, 'Team fetched');
+  const stats = await computeTeamStats(team._id);
+  sendSuccess(res, { team: { ...team.toObject(), ...stats } }, 'Team fetched');
 });
 
 /** POST /api/teams — admin only. */
