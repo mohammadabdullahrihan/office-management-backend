@@ -4,7 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import { env } from './config/env';
-import { isDbConnected } from './config/db';
+import { connectDB, isDbConnected } from './config/db';
 import apiRoutes from './routes';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { apiLimiter } from './middleware/rateLimit';
@@ -84,4 +84,29 @@ export function createApp(): Application {
   app.use(errorHandler);
 
   return app;
+}
+
+// ---------------------------------------------------------------------------
+// Defensive fallback — NOT the intended Vercel entry point (that's
+// api/index.ts; see vercel.json's explicit `functions` scope, which is what
+// should keep this file from ever being deployed as its own function). This
+// exists only so that if a Vercel project setting somehow still invokes this
+// file directly, it fails safely (serves the app) instead of crashing with
+// "Invalid export found... default export must be a function or server" —
+// which is exactly the error a *named*-only export (createApp above)
+// produces in that scenario. Every normal consumer (server.ts, api/index.ts)
+// imports `{ createApp }` by name and never touches this.
+// ---------------------------------------------------------------------------
+let fallbackAppPromise: Promise<Application> | null = null;
+
+async function getFallbackApp(): Promise<Application> {
+  if (!fallbackAppPromise) {
+    fallbackAppPromise = connectDB().then(() => createApp());
+  }
+  return fallbackAppPromise;
+}
+
+export default async function vercelFallbackHandler(req: Request, res: Response): Promise<void> {
+  const app = await getFallbackApp();
+  app(req, res);
 }
