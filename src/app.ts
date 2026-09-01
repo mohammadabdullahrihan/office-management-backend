@@ -8,6 +8,7 @@ import { isDbConnected } from './config/db';
 import apiRoutes from './routes';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { apiLimiter } from './middleware/rateLimit';
+import { renderStatusPage } from './views/statusPage';
 
 export function createApp(): Application {
   const app = express();
@@ -54,6 +55,14 @@ export function createApp(): Application {
     express.static(path.join(__dirname, '../uploads'))
   );
 
+  // Human-facing status page at the API root — otherwise visiting the
+  // backend's own URL (checking a fresh deploy, sanity-checking the domain)
+  // just hits notFoundHandler's bare 404. Purely cosmetic: it reads its data
+  // from /api/health below, it isn't a route anything else depends on.
+  app.get('/', (_req: Request, res: Response) => {
+    res.status(200).type('html').send(renderStatusPage());
+  });
+
   // Health check — always available, reports DB connectivity without requiring it.
   app.get('/api/health', (_req: Request, res: Response) => {
     res.status(200).json({
@@ -62,6 +71,8 @@ export function createApp(): Application {
       data: {
         status: 'ok',
         dbConnected: isDbConnected(),
+        env: env.nodeEnv,
+        uptimeSeconds: process.uptime(),
         timestamp: new Date().toISOString(),
       },
     });
