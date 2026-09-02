@@ -18,8 +18,13 @@ const SALT_ROUNDS = 10;
 /** POST /api/auth/register — admin-only, creates a new user. */
 export const register = asyncHandler(async (req: Request, res: Response) => {
   const { name, email, phone, password, role, teamId } = req.body as RegisterInput;
+  // The User schema lowercases `email` on save (see models/User.ts), so a
+  // case-sensitive findOne against the raw input can miss an existing
+  // account that differs only by case — same normalization login() below
+  // needs for the same reason.
+  const normalizedEmail = email.toLowerCase().trim();
 
-  const existing = await User.findOne({ email });
+  const existing = await User.findOne({ email: normalizedEmail });
   if (existing) {
     throw ApiError.conflict('A user with this email already exists');
   }
@@ -42,8 +47,13 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
 /** POST /api/auth/login — { email, password } -> { accessToken, refreshToken, user }. */
 export const login = asyncHandler(async (req: Request, res: Response) => {
   const { email, password } = req.body as LoginInput;
-
-  const user = await User.findOne({ email }).select('+passwordHash');
+  // Case-insensitive lookup — a mobile keyboard auto-capitalizing the first
+  // letter of the email field (common on Android), or someone just typing
+  // "Admin@..." instead of "admin@...", would otherwise fail this findOne
+  // even with the exact right account and password, and surface as a
+  // misleading "Invalid email or password". The User schema itself always
+  // stores email lowercased (see models/User.ts), so this just matches that.
+  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+passwordHash');
   if (!user) {
     throw ApiError.unauthorized('Invalid email or password');
   }

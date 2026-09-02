@@ -56,7 +56,10 @@ export const getUser = asyncHandler(async (req: Request, res: Response) => {
 export const createUser = asyncHandler(async (req: Request, res: Response) => {
   const { name, email, phone, password, role, teamId, status, avatarUrl } = req.body as CreateUserInput;
 
-  const existing = await User.findOne({ email });
+  // See auth.controller.ts's login() for why this normalization matters —
+  // the schema always stores email lowercased, so an un-normalized findOne
+  // here could miss an existing account differing only by case.
+  const existing = await User.findOne({ email: email.toLowerCase().trim() });
   if (existing) throw ApiError.conflict('A user with this email already exists');
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
@@ -107,8 +110,8 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.forbidden('You can only update users in your own team');
   }
 
-  if (body.email && body.email !== user.email) {
-    const existing = await User.findOne({ email: body.email });
+  if (body.email && body.email.toLowerCase().trim() !== user.email) {
+    const existing = await User.findOne({ email: body.email.toLowerCase().trim() });
     if (existing) throw ApiError.conflict('A user with this email already exists');
     user.email = body.email;
   }
