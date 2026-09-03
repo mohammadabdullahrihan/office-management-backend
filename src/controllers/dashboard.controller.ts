@@ -7,6 +7,8 @@ import { Attendance } from '../models/Attendance';
 import { Team } from '../models/Team';
 import { ActivityLog } from '../models/ActivityLog';
 import { LeaveRequest } from '../models/LeaveRequest';
+import { AttendanceCorrectionRequest } from '../models/AttendanceCorrectionRequest';
+import { ExpenseClaim } from '../models/ExpenseClaim';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
 import { describeAction, describeTarget } from '../utils/activityLabels';
@@ -78,6 +80,8 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
     doneTasksCount,
     overdueTasksCount,
     pendingLeaveCount,
+    pendingCorrectionsCount,
+    pendingExpenseClaimsCount,
     onSiteNowCount,
     taskBreakdown,
     attendanceTrend,
@@ -92,6 +96,8 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
     Task.countDocuments({ ...taskAssigneeFilter, status: 'done' }),
     Task.countDocuments({ ...taskAssigneeFilter, status: { $ne: 'done' }, deadline: { $lt: today } }),
     LeaveRequest.countDocuments({ ...(teamScopeUserIds ? { userId: { $in: teamScopeUserIds } } : {}), status: 'pending' }),
+    AttendanceCorrectionRequest.countDocuments({ ...(teamScopeUserIds ? { userId: { $in: teamScopeUserIds } } : {}), status: 'pending' }),
+    ExpenseClaim.countDocuments({ ...(teamScopeUserIds ? { userId: { $in: teamScopeUserIds } } : {}), status: 'pending' }),
     // Currently out on a site visit right now — a field check-in from today
     // that hasn't checked out yet. Distinct from `todayAttendanceCount`
     // (everyone who showed up today, office + field, checked out or not).
@@ -134,6 +140,8 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
       taskCompletionRate,
       overdueTasksCount,
       pendingLeaveCount,
+      pendingCorrectionsCount,
+      pendingExpenseClaimsCount,
       notCheckedInCount,
       onSiteNowCount,
       taskBreakdown,

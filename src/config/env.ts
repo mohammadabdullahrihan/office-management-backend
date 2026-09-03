@@ -54,6 +54,14 @@ export const env = {
   webauthnRpName: process.env.RP_NAME || 'Fieldwise',
   webauthnRpId: process.env.RP_ID || deriveRpId(corsOrigin),
   webauthnOrigin: process.env.WEBAUTHN_ORIGIN || corsOrigin,
+  // Weekly digest email (services/digest.ts) — same graceful-degrade
+  // convention as Cloudinary/VAPID/Mongo above: unset means the feature
+  // silently no-ops (services/email.ts) rather than crashing anything.
+  smtpHost: process.env.SMTP_HOST || '',
+  smtpPort: parseInt(process.env.SMTP_PORT || '587', 10),
+  smtpUser: process.env.SMTP_USER || '',
+  smtpPass: process.env.SMTP_PASS || '',
+  smtpFrom: process.env.SMTP_FROM || 'Fieldwise <no-reply@fieldwise.app>',
 };
 
 export const isDbConfigured = (): boolean => Boolean(env.mongodbUri);
@@ -62,3 +70,6 @@ export const isPushConfigured = (): boolean =>
   Boolean(env.vapidPublicKey && env.vapidPrivateKey);
 
 export const isCloudinaryConfigured = (): boolean => Boolean(env.cloudinaryUrl);
+
+export const isEmailConfigured = (): boolean =>
+  Boolean(env.smtpHost && env.smtpUser && env.smtpPass);

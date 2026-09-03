@@ -89,6 +89,18 @@ describe('PATCH /api/users/:id — self vs privileged updates', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.user.role).toBe('moderator');
   });
+
+  it('a plain employee can update their own notification preferences without touching restricted fields', async () => {
+    const { accessToken, user } = await createUser({ role: 'employee' });
+    const res = await request(app)
+      .patch(`/api/users/${user._id}`)
+      .set(...authHeader(accessToken))
+      .send({ notificationPreferences: { task_assigned: false } });
+    expect(res.status).toBe(200);
+    expect(res.body.data.user.notificationPreferences.task_assigned).toBe(false);
+    // Merge, not replace — an untouched key keeps its schema default.
+    expect(res.body.data.user.notificationPreferences.comment_mention).toBe(true);
+  });
 });
 
 describe('DELETE /api/users/:id', () => {

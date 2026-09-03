@@ -10,8 +10,9 @@
 
 // Keys match the exact `action` string each controller passes to
 // logActivity() — see grep across src/controllers/*.ts before editing this.
-// 'leave.review' is intentionally absent: it's ambiguous between approved
-// and rejected, so describeAction() resolves it from meta.status instead.
+// 'leave.review', 'attendance.correction_review' and 'expense.review' are
+// intentionally absent: each is ambiguous between approved and rejected, so
+// describeAction() resolves them from meta.status instead.
 const ACTION_LABELS: Record<string, string> = {
   'auth.login': 'signed in',
   'auth.logout': 'signed out',
@@ -40,6 +41,15 @@ const ACTION_LABELS: Record<string, string> = {
   'attendance.checkout': 'checked out',
   'leave.request': 'requested leave',
   'settings.update': 'updated the workspace settings',
+  'property.create': 'added a property',
+  'property.update': 'updated a property',
+  'property.delete': 'deleted a property',
+  'tasktemplate.create': 'created a task template',
+  'tasktemplate.update': 'updated a task template',
+  'tasktemplate.delete': 'deleted a task template',
+  'attendance.correction_request': 'requested an attendance correction',
+  'expense.claim': 'submitted an expense claim',
+  'task.recurring.generate': 'generated a recurring task instance',
 };
 
 /** Friendly noun for a `target` string's entity type — "Task:507f..." -> "task". Used only as a last-resort fallback when `meta` has no human title/name (see `describeTarget`). */
@@ -52,12 +62,22 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   LeaveRequest: 'a leave request',
   Settings: 'workspace settings',
   Notification: 'a notification',
+  Property: 'a property',
+  TaskTemplate: 'a task template',
+  AttendanceCorrectionRequest: 'an attendance correction request',
+  ExpenseClaim: 'an expense claim',
 };
 
 /** "created a task" / "approved a leave request" — the one place both dashboard and audit-log read this phrasing from. */
 export function describeAction(action: string, meta: Record<string, unknown> = {}): string {
   if (action === 'leave.review') {
     return meta.status === 'approved' ? 'approved a leave request' : 'rejected a leave request';
+  }
+  if (action === 'attendance.correction_review') {
+    return meta.status === 'approved' ? 'approved an attendance correction' : 'rejected an attendance correction';
+  }
+  if (action === 'expense.review') {
+    return meta.status === 'approved' ? 'approved an expense claim' : 'rejected an expense claim';
   }
   return ACTION_LABELS[action] ?? action;
 }

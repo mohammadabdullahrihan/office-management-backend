@@ -1,6 +1,8 @@
 import request from 'supertest';
 import { app, createUser, authHeader } from './helpers';
 import { Notification } from '../src/models/Notification';
+import { notifyUsers } from '../src/utils/notify';
+import { User } from '../src/models/User';
 
 describe('GET /api/notifications', () => {
   it('only returns the signed-in user’s own notifications', async () => {
@@ -23,6 +25,37 @@ describe('GET /api/notifications', () => {
     const res = await request(app).get('/api/notifications?readStatus=false').set(...authHeader(accessToken));
     expect(res.body.data).toHaveLength(1);
     expect(res.body.data[0].title).toBe('Unread');
+  });
+});
+
+describe('notifyUsers() — notification preferences', () => {
+  it('does not create a Notification row for a muted type', async () => {
+    const { user } = await createUser();
+    await User.findByIdAndUpdate(user._id, { notificationPreferences: { task_assigned: false } });
+
+    await notifyUsers([user._id], { title: 'Assigned', body: 'body', type: 'task_assigned' });
+
+    const notifs = await Notification.find({ userId: user._id, type: 'task_assigned' });
+    expect(notifs).toHaveLength(0);
+  });
+
+  it('still notifies for a type the user has not muted', async () => {
+    const { user } = await createUser();
+    await User.findByIdAndUpdate(user._id, { notificationPreferences: { task_assigned: false } });
+
+    await notifyUsers([user._id], { title: 'Mentioned', body: 'body', type: 'comment_mention' });
+
+    const notifs = await Notification.find({ userId: user._id, type: 'comment_mention' });
+    expect(notifs).toHaveLength(1);
+  });
+
+  it('defaults to enabled for a user with no notificationPreferences set at all', async () => {
+    const { user } = await createUser();
+
+    await notifyUsers([user._id], { title: 'Assigned', body: 'body', type: 'task_assigned' });
+
+    const notifs = await Notification.find({ userId: user._id, type: 'task_assigned' });
+    expect(notifs).toHaveLength(1);
   });
 });
 

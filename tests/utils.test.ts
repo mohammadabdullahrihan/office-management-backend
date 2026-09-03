@@ -2,6 +2,7 @@ import { distanceMeters } from '../src/utils/geo';
 import { generateTempPassword } from '../src/utils/password';
 import { signAccessToken, signRefreshToken, verifyAccessToken, verifyRefreshToken } from '../src/utils/jwt';
 import { timeOnDate } from '../src/utils/workingHours';
+import { describeAction, describeTarget } from '../src/utils/activityLabels';
 
 describe('utils/geo — distanceMeters', () => {
   it('returns ~0 for identical points', () => {
@@ -72,5 +73,29 @@ describe('utils/workingHours — timeOnDate', () => {
     expect(result.getDate()).toBe(15);
     expect(result.getHours()).toBe(9);
     expect(result.getMinutes()).toBe(30);
+  });
+});
+
+describe('utils/activityLabels', () => {
+  it('has a friendly label for every new resource action introduced alongside Property/TaskTemplate/AttendanceCorrectionRequest/ExpenseClaim/recurring tasks', () => {
+    expect(describeAction('property.create')).toBe('added a property');
+    expect(describeAction('tasktemplate.create')).toBe('created a task template');
+    expect(describeAction('attendance.correction_request')).toBe('requested an attendance correction');
+    expect(describeAction('expense.claim')).toBe('submitted an expense claim');
+    expect(describeAction('task.recurring.generate')).toBe('generated a recurring task instance');
+  });
+
+  it('resolves the ambiguous review actions from meta.status, like leave.review', () => {
+    expect(describeAction('attendance.correction_review', { status: 'approved' })).toBe('approved an attendance correction');
+    expect(describeAction('attendance.correction_review', { status: 'rejected' })).toBe('rejected an attendance correction');
+    expect(describeAction('expense.review', { status: 'approved' })).toBe('approved an expense claim');
+    expect(describeAction('expense.review', { status: 'rejected' })).toBe('rejected an expense claim');
+  });
+
+  it('falls back to a generic noun for the new target entity types when no title/name was recorded', () => {
+    expect(describeTarget('Property:507f1f77bcf86cd799439011')).toBe('a property');
+    expect(describeTarget('TaskTemplate:507f1f77bcf86cd799439011')).toBe('a task template');
+    expect(describeTarget('AttendanceCorrectionRequest:507f1f77bcf86cd799439011')).toBe('an attendance correction request');
+    expect(describeTarget('ExpenseClaim:507f1f77bcf86cd799439011')).toBe('an expense claim');
   });
 });

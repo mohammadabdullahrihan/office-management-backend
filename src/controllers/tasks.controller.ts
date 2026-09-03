@@ -10,8 +10,8 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { Notification } from '../models/Notification';
-import { sendPushToUser } from '../services/push';
+import { notifyUsers } from '../utils/notify';
+import { advanceRecurrence } from '../utils/recurrence';
 import { CreateTaskInput, UpdateTaskInput } from '../validators/task.validators';
 
 /**
@@ -26,6 +26,10 @@ export const listTasks = asyncHandler(async (req: Request, res: Response) => {
 
   if (req.query.status) filter.status = req.query.status;
   if (req.query.assignee) filter.assignedTo = req.query.assignee;
+  // Instances generated from a recurring template — see Task.ts's
+  // `recurringParentId` doc comment. Used by the frontend's "generated
+  // instances" history list on a template task's detail drawer.
+  if (req.query.recurringParentId) filter.recurringParentId = req.query.recurringParentId;
 
   let teamId = req.query.teamId as string | undefined;
   if (req.user!.role === 'moderator') {
@@ -89,26 +93,25 @@ export const getTask = asyncHandler(async (req: Request, res: Response) => {
 
 /** POST /api/tasks — admin & moderator can create; assigns to given users. */
 export const createTask = asyncHandler(async (req: Request, res: Response) => {
-  const body = req.body as CreateTaskInput;
+  const { recurrence, ...body } = req.body as CreateTaskInput;
 
   const task = await Task.create({
     ...body,
     createdBy: req.user!.id,
+    // `recurrence` (if given) arrives without `nextRunAt` — the client only
+    // picks frequency/interval/endDate, the first occurrence is always "one
+    // interval from now" rather than something the client could submit as
+    // an arbitrary/stale date.
+    recurrence: recurrence
+      ? { ...recurrence, nextRunAt: advanceRecurrence(new Date(), recurrence.frequency, recurrence.interval) }
+      : undefined,
   });
 
   if (body.assignedTo.length > 0) {
-    const title = 'New task assigned';
-    const notificationBody = `You have been assigned to: ${task.title}`;
-    await Notification.insertMany(
-      body.assignedTo.map((userId) => ({
-        userId,
-        title,
-        body: notificationBody,
-        type: 'task_assigned' as const,
-      }))
-    );
-    body.assignedTo.forEach((userId) => {
-      sendPushToUser(userId, { title, body: notificationBody }).catch(() => undefined);
+    await notifyUsers(body.assignedTo, {
+      title: 'New task assigned',
+      body: `You have been assigned to: ${task.title}`,
+      type: 'task_assigned',
     });
   }
 
@@ -141,6 +144,9 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
   if (body.assignedTo !== undefined) {
     task.assignedTo = body.assignedTo.map((id) => new Types.ObjectId(id));
   }
+  if (body.propertyId !== undefined) {
+    task.propertyId = body.propertyId ? new Types.ObjectId(body.propertyId) : null;
+  }
 
   await task.save();
 
@@ -148,18 +154,10 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
     .map((id) => id.toString())
     .filter((id) => !previousAssignees.includes(id));
   if (newAssignees.length > 0) {
-    const title = 'New task assigned';
-    const notificationBody = `You have been assigned to: ${task.title}`;
-    await Notification.insertMany(
-      newAssignees.map((userId) => ({
-        userId,
-        title,
-        body: notificationBody,
-        type: 'task_assigned' as const,
-      }))
-    );
-    newAssignees.forEach((userId) => {
-      sendPushToUser(userId, { title, body: notificationBody }).catch(() => undefined);
+    await notifyUsers(newAssignees, {
+      title: 'New task assigned',
+      body: `You have been assigned to: ${task.title}`,
+      type: 'task_assigned',
     });
   }
 

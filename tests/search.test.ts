@@ -13,7 +13,7 @@ describe('GET /api/search', () => {
     const { accessToken } = await createUser({ role: 'admin' });
     const res = await request(app).get('/api/search?q=').set(...authHeader(accessToken));
     expect(res.status).toBe(200);
-    expect(res.body.data).toEqual({ tasks: [], users: [] });
+    expect(res.body.data).toEqual({ tasks: [], users: [], properties: [] });
   });
 
   it('finds a task by a partial, case-insensitive title match', async () => {
@@ -46,6 +46,21 @@ describe('GET /api/search', () => {
     const res = await request(app).get('/api/search?q=rashida').set(...authHeader(adminToken));
     expect(res.body.data.users).toHaveLength(1);
     expect(res.body.data.users[0].name).toBe('Rashida Khatun');
+  });
+
+  it('finds a property by a partial, case-insensitive title or address match, for any role', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { accessToken: empToken } = await createUser({ role: 'employee' });
+    await request(app)
+      .post('/api/properties')
+      .set(...authHeader(adminToken))
+      .send({ title: 'Plot 4B', address: 'Gulshan, Dhaka' });
+
+    const byTitle = await request(app).get('/api/search?q=plot 4b').set(...authHeader(empToken));
+    expect(byTitle.body.data.properties).toHaveLength(1);
+
+    const byAddress = await request(app).get('/api/search?q=gulshan').set(...authHeader(empToken));
+    expect(byAddress.body.data.properties).toHaveLength(1);
   });
 
   it('does not choke on regex metacharacters in the query', async () => {

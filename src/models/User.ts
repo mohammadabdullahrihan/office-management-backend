@@ -1,7 +1,19 @@
 import { Schema, model, Document, Types } from 'mongoose';
+import { NotificationType } from './Notification';
 
 export type Role = 'admin' | 'moderator' | 'employee';
 export type UserStatus = 'active' | 'inactive';
+
+/**
+ * Per-recipient opt-out switches, one per Notification `type` (see
+ * models/Notification.ts — kept in sync automatically since this is keyed
+ * off that same `NotificationType` union). Missing/undefined for any given
+ * type — including every user created before this field existed, or before
+ * a given type existed — must read as "on", never "off"; see
+ * utils/notify.ts's `isNotificationEnabled()`, the only place allowed to
+ * read this with a default.
+ */
+export type INotificationPreferences = Partial<Record<NotificationType, boolean>>;
 
 export interface IUser extends Document {
   _id: Types.ObjectId;
@@ -13,9 +25,28 @@ export interface IUser extends Document {
   teamId?: Types.ObjectId | null;
   status: UserStatus;
   avatarUrl?: string;
+  notificationPreferences?: INotificationPreferences;
   createdAt: Date;
   updatedAt: Date;
 }
+
+// Every field defaults `true` — the absence of this whole sub-document
+// (every user created before Phase 2) must behave identically to "all on".
+const notificationPreferencesSchema = new Schema<INotificationPreferences>(
+  {
+    task_assigned: { type: Boolean, default: true },
+    task_updated: { type: Boolean, default: true },
+    comment_mention: { type: Boolean, default: true },
+    deadline_reminder: { type: Boolean, default: true },
+    checkin_reminder: { type: Boolean, default: true },
+    leave_status: { type: Boolean, default: true },
+    task_escalated: { type: Boolean, default: true },
+    attendance_correction_status: { type: Boolean, default: true },
+    expense_status: { type: Boolean, default: true },
+    general: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
 
 const userSchema = new Schema<IUser>(
   {
@@ -27,6 +58,7 @@ const userSchema = new Schema<IUser>(
     teamId: { type: Schema.Types.ObjectId, ref: 'Team', default: null },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     avatarUrl: { type: String },
+    notificationPreferences: { type: notificationPreferencesSchema, default: () => ({}) },
   },
   {
     timestamps: true,

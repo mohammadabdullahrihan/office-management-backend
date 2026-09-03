@@ -23,6 +23,15 @@ export const updateSettingsSchema = z.object({
   holidays: z
     .array(z.string().regex(isoDateRegex, 'holidays entries must be YYYY-MM-DD'))
     .optional(),
+  leavePolicy: z
+    .object({
+      casual: z.number().nonnegative(),
+      sick: z.number().nonnegative(),
+      earned: z.number().nonnegative(),
+    })
+    .optional(),
+  mileageRatePerKm: z.number().nonnegative().optional(),
+  escalationAfterDays: z.number().int().positive().optional(),
 });
 
 export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;

@@ -2,18 +2,18 @@ import { Request, Response } from 'express';
 import { FilterQuery, Types } from 'mongoose';
 import { LeaveRequest, ILeaveRequest } from '../models/LeaveRequest';
 import { User } from '../models/User';
-import { Notification } from '../models/Notification';
-import { sendPushToUser } from '../services/push';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
+import { notifyUsers } from '../utils/notify';
+import { computeLeaveBalance } from '../utils/leaveBalance';
 import { CreateLeaveRequestInput, ReviewLeaveRequestInput } from '../validators/attendance.validators';
 
 /** POST /api/leave-requests — any authenticated user requests leave for themselves. */
 export const createLeaveRequest = asyncHandler(async (req: Request, res: Response) => {
-  const { startDate, endDate, reason } = req.body as CreateLeaveRequestInput;
+  const { startDate, endDate, reason, type } = req.body as CreateLeaveRequestInput;
 
   if (endDate < startDate) {
     throw ApiError.badRequest('endDate cannot be before startDate');
@@ -24,6 +24,7 @@ export const createLeaveRequest = asyncHandler(async (req: Request, res: Respons
     startDate,
     endDate,
     reason,
+    type,
     status: 'pending',
   });
 
@@ -79,19 +80,11 @@ export const reviewLeaveRequest = asyncHandler(async (req: Request, res: Respons
   leaveRequest.reviewedBy = new Types.ObjectId(req.user!.id);
   await leaveRequest.save();
 
-  const notificationTitle = `Leave request ${status}`;
-  const notificationBody = `Your leave request from ${leaveRequest.startDate.toDateString()} to ${leaveRequest.endDate.toDateString()} was ${status}.`;
-
-  await Notification.create({
-    userId: leaveRequest.userId,
-    title: notificationTitle,
-    body: notificationBody,
+  await notifyUsers([leaveRequest.userId], {
+    title: `Leave request ${status}`,
+    body: `Your leave request from ${leaveRequest.startDate.toDateString()} to ${leaveRequest.endDate.toDateString()} was ${status}.`,
     type: 'leave_status',
   });
-
-  sendPushToUser(String(leaveRequest.userId), { title: notificationTitle, body: notificationBody }).catch(
-    () => undefined
-  );
 
   await logActivity(req.user!.id, 'leave.review', `LeaveRequest:${leaveRequest._id}`, { status });
 
@@ -102,4 +95,28 @@ export const reviewLeaveRequest = asyncHandler(async (req: Request, res: Respons
   await leaveRequest.populate('userId', 'name avatarUrl');
 
   sendSuccess(res, { leaveRequest }, `Leave request ${status}`);
+});
+
+/**
+ * GET /api/leave-requests/balance/:target — `:target` is either the literal
+ * "me" or another user's id (admin: anyone; moderator: only their own team).
+ * A plain employee may only ever resolve their own balance.
+ */
+export const getLeaveBalance = asyncHandler(async (req: Request, res: Response) => {
+  const targetUserId = req.params.target === 'me' ? req.user!.id : req.params.target;
+
+  if (targetUserId !== req.user!.id) {
+    if (req.user!.role === 'employee') {
+      throw ApiError.forbidden('You can only view your own leave balance');
+    }
+    if (req.user!.role === 'moderator') {
+      const target = await User.findById(targetUserId);
+      if (!target || String(target.teamId) !== String(req.user!.teamId)) {
+        throw ApiError.forbidden('You can only view leave balances within your own team');
+      }
+    }
+  }
+
+  const balance = await computeLeaveBalance(targetUserId);
+  sendSuccess(res, { balance }, 'Leave balance fetched');
 });

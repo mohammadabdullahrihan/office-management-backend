@@ -49,4 +49,25 @@ describe('GET /api/dashboard/overview', () => {
     // Only the in-team task counts toward this moderator's activeTasksCount.
     expect(res.body.data.activeTasksCount).toBe(1);
   });
+
+  it('includes pending attendance-correction and expense-claim counts, scoped to the moderator’s own team', async () => {
+    const team = await createTeam('000000000000000000000000');
+    const { accessToken: modToken } = await createUser({ role: 'moderator', teamId: team._id.toString() });
+    const { accessToken: inTeamToken } = await createUser({ role: 'employee', teamId: team._id.toString() });
+    const { accessToken: outsideToken } = await createUser({ role: 'employee' });
+
+    await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(inTeamToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00', reason: 'In team' });
+    await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(outsideToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00', reason: 'Outside' });
+    await request(app).post('/api/expense-claims').set(...authHeader(inTeamToken)).send({ category: 'other', amount: 50, date: '2026-03-10' });
+
+    const res = await request(app).get('/api/dashboard/overview').set(...authHeader(modToken));
+    expect(res.body.data.pendingCorrectionsCount).toBe(1);
+    expect(res.body.data.pendingExpenseClaimsCount).toBe(1);
+  });
 });

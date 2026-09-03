@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { runReminders } from '../controllers/cron.controller';
+import { runReminders, runDigest } from '../controllers/cron.controller';
 
 const router = Router();
 
@@ -16,5 +16,6 @@ const router = Router();
 // checks for. Also reachable by any other external cron service the same
 // way (or with `?secret=` for ones that can't set headers).
 router.get('/reminders', runReminders);
+router.get('/digest', runDigest);
 
 export default router;

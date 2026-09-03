@@ -1,5 +1,22 @@
 import { z } from 'zod';
 
+// Kept in sync by hand with `NotificationType` (models/Notification.ts) and
+// the sub-schema in models/User.ts — one optional boolean per category.
+export const notificationPreferencesSchema = z
+  .object({
+    task_assigned: z.boolean().optional(),
+    task_updated: z.boolean().optional(),
+    comment_mention: z.boolean().optional(),
+    deadline_reminder: z.boolean().optional(),
+    checkin_reminder: z.boolean().optional(),
+    leave_status: z.boolean().optional(),
+    task_escalated: z.boolean().optional(),
+    attendance_correction_status: z.boolean().optional(),
+    expense_status: z.boolean().optional(),
+    general: z.boolean().optional(),
+  })
+  .partial();
+
 export const createUserSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   email: z.string().email('Invalid email address'),
@@ -20,6 +37,10 @@ export const updateUserSchema = z.object({
   teamId: z.string().nullable().optional(),
   status: z.enum(['active', 'inactive']).optional(),
   avatarUrl: z.string().optional(),
+  // Self-service only in practice (see updateUser's restrictedFields list,
+  // which deliberately does NOT include this — any signed-in user may PATCH
+  // their own notification preferences via this same endpoint).
+  notificationPreferences: notificationPreferencesSchema.optional(),
 });
 
 // One row of a bulk-import payload — mirrors createUserSchema minus
