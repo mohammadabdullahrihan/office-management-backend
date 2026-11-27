@@ -5,9 +5,11 @@ import { Attendance } from '../models/Attendance';
 import { Visit } from '../models/Visit';
 import { User } from '../models/User';
 import { Team } from '../models/Team';
-import { Notification, NotificationType } from '../models/Notification';
+import { NotificationType } from '../models/Notification';
 import { ReminderLog } from '../models/ReminderLog';
-import { sendPushToUser } from './push';
+import { notifyUsers } from '../utils/notify';
+import { logActivity } from '../utils/activityLog';
+import { advanceRecurrence } from '../utils/recurrence';
 // Settings is owned by another agent working in parallel in this same
 // backend (see office-management-backend/src/models/Settings.ts). We only
 // *read* it here (best-effort, never a hard dependency) — if the collection
@@ -15,6 +17,7 @@ import { sendPushToUser } from './push';
 // back to the documented default (09:00 + 30min grace) so this job never
 // breaks on that account.
 import { LeaveRequest } from '../models/LeaveRequest';
+import { Settings } from '../models/Settings';
 import { businessDateKey, dayBounds, getBusinessCalendar, isNonWorkingDay, wallClockOnDate } from '../utils/businessTime';
 import { isDbConnected } from '../config/db';
 
@@ -23,6 +26,14 @@ import { isDbConnected } from '../config/db';
 // ---------------------------------------------------------------------------
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+// A non-done task still overdue this many days after its deadline gets
+// escalated straight to every admin (not just its assignees/creator) — a
+// stronger signal than the one-shot "Task overdue" reminder every assignee
+// already got the moment it first became overdue.
+// Used only when the Settings singleton can't be read (not yet created, or a
+// DB hiccup) — same fallback convention as DEFAULT_WORKING_HOURS_START below.
+const DEFAULT_ESCALATION_AFTER_DAYS = 2;
 
 // Fallback used only when the Settings singleton can't be read (not yet
 // created, or DB hiccup). Swapping in a different fallback, or changing how
@@ -66,6 +77,20 @@ export function startReminderScheduler(): void {
     void runGuarded('deadline reminders', checkDeadlineReminders);
   });
 
+  // Reuses the same 30-minute tick as deadline reminders — escalation is
+  // gated on its own dedup marker (Task.escalatedAt) and a much longer
+  // threshold (days, not minutes), so checking it this often is harmless.
+  cron.schedule(DEADLINE_CHECK_CRON, () => {
+    void runGuarded('overdue escalation', () => checkOverdueEscalation());
+  });
+
+  // Recurring tasks are gated on their own `nextRunAt` (at least a day out),
+  // so the same 30-minute tick is just how promptly a due occurrence gets
+  // picked up, not how often it fires.
+  cron.schedule(DEADLINE_CHECK_CRON, () => {
+    void runGuarded('recurring tasks', () => checkRecurringTasks());
+  });
+
   cron.schedule(LATE_CHECKIN_CHECK_CRON, () => {
     void runGuarded('late check-in reminders', checkLateCheckinReminders);
   });
@@ -94,12 +119,18 @@ export function startReminderScheduler(): void {
  */
 export async function runAllReminderChecks(): Promise<void> {
   await runGuarded('deadline reminders', checkDeadlineReminders);
+  await runGuarded('overdue escalation', () => checkOverdueEscalation());
+  await runGuarded('recurring tasks', () => checkRecurringTasks());
   await runGuarded('late check-in reminders', checkLateCheckinReminders);
   await runGuarded('missed check-in reminders', checkMissedCheckinReminders);
 }
 
-/** Runs a check function, but only when the DB is actually connected, and never lets it crash the process. */
-async function runGuarded(label: string, fn: () => Promise<void>): Promise<void> {
+/**
+ * Runs a check function, but only when the DB is actually connected, and
+ * never lets it crash the process. Exported so services/digest.ts can reuse
+ * the exact same guard for its own scheduler instead of duplicating it.
+ */
+export async function runGuarded(label: string, fn: () => Promise<void>): Promise<void> {
   if (!isDbConnected()) return;
   try {
     await fn();
@@ -129,22 +160,10 @@ async function notifyRecipients(
   body: string,
   type: NotificationType
 ): Promise<void> {
-  const ids = Array.from(new Set(recipientIds)).filter(Boolean);
-  if (ids.length === 0) return;
-  await Notification.insertMany(
-    ids.map((userId) => ({
-      userId,
-      title,
-      body,
-      type,
-    }))
-  );
-  // Best-effort web push, mirrors the Notification content. Never awaited in
-  // a way that blocks the reminder job — a slow/failing push must not delay
-  // or fail the (already-committed) notification rows above.
-  ids.forEach((userId) => {
-    sendPushToUser(userId, { title, body }).catch(() => undefined);
-  });
+  // Delegates to the shared notifyUsers() helper (utils/notify.ts) so
+  // reminder notifications honor each recipient's notificationPreferences
+  // the same way every other notification path in the app does.
+  await notifyUsers(recipientIds, { title, body, type });
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +241,135 @@ async function notifyTaskDeadline(
   }
 
   await notifyRecipients(recipientIds, title, body, 'deadline_reminder');
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Overdue → SLA escalation — same 30-minute tick as deadline reminders
+// ---------------------------------------------------------------------------
+
+/**
+ * Reads the escalation threshold (days) from the Settings singleton, falling
+ * back to the documented default on any error or if unset — same pattern as
+ * `getCheckinCutoff()` above.
+ */
+async function getEscalationAfterDays(): Promise<number> {
+  try {
+    const settings = await Settings.findOne().lean();
+    if (typeof settings?.escalationAfterDays === 'number') {
+      return settings.escalationAfterDays;
+    }
+  } catch {
+    // Settings collection unreachable/not migrated yet — use the default below.
+  }
+  return DEFAULT_ESCALATION_AFTER_DAYS;
+}
+
+/**
+ * Non-done tasks overdue by more than the configured escalation threshold
+ * (Settings.escalationAfterDays) and not yet escalated get every admin
+ * notified — unlike `checkDeadlineReminders`'s one-shot "Task overdue"
+ * (assignees + a moderator/admin creator only), this always reaches every
+ * admin regardless of who created the task, since by this point it's a
+ * management-visibility concern, not just the assignee's. Dedup:
+ * `escalatedAt`, a one-shot marker like `overdueReminderSentAt`. Takes an
+ * optional `now` (like `checkMissedCheckinReminders`) purely so tests can
+ * control "how many days overdue" without waiting in real time.
+ */
+export async function checkOverdueEscalation(now: Date = new Date()): Promise<void> {
+  const escalationAfterDays = await getEscalationAfterDays();
+  const cutoff = new Date(now.getTime() - escalationAfterDays * ONE_DAY_MS);
+
+  const overdueTasks = await Task.find({
+    status: { $ne: 'done' },
+    deadline: { $lt: cutoff },
+    escalatedAt: null,
+  });
+
+  if (overdueTasks.length === 0) return;
+
+  const adminIds = await getAdminIds();
+
+  for (const task of overdueTasks) {
+    // eslint-disable-next-line no-await-in-loop
+    await notifyRecipients(
+      adminIds.map((id) => id.toString()),
+      'Task escalated',
+      `"${task.title}" has been overdue for more than ${escalationAfterDays} day(s).`,
+      'task_escalated'
+    );
+    task.escalatedAt = now;
+    // eslint-disable-next-line no-await-in-loop
+    await task.save();
+  }
+
+  // eslint-disable-next-line no-console
+  console.log(`[reminders] overdue escalation: ${overdueTasks.length} task(s) escalated to admins`);
+}
+
+// ---------------------------------------------------------------------------
+// 1c. Recurring tasks — same 30-minute tick as deadline reminders
+// ---------------------------------------------------------------------------
+
+/**
+ * Finds "template" tasks (ones with a `recurrence` — see Task.ts's doc
+ * comment) whose `nextRunAt` has arrived and haven't passed their
+ * `endDate`, and generates one fresh Task per template: same
+ * title/description/priority/tags/assignedTo/propertyId, no `recurrence` of
+ * its own, `recurringParentId` pointing back at the template. Assignees get
+ * the same "New task assigned" notification a manually-created task would.
+ * The template's own `nextRunAt` is advanced by one occurrence afterward —
+ * this is what makes the check idempotent per tick (a template due now
+ * won't be due again until its next real occurrence).
+ */
+export async function checkRecurringTasks(now: Date = new Date()): Promise<void> {
+  const templates = await Task.find({
+    'recurrence.nextRunAt': { $lte: now },
+    $or: [{ 'recurrence.endDate': null }, { 'recurrence.endDate': { $gte: now } }],
+  });
+
+  if (templates.length === 0) return;
+
+  for (const template of templates) {
+    const recurrence = template.recurrence;
+    if (!recurrence) continue; // type-narrowing only; the query above already guarantees this
+
+    // eslint-disable-next-line no-await-in-loop
+    const newTask = await Task.create({
+      title: template.title,
+      description: template.description,
+      priority: template.priority,
+      tags: template.tags,
+      assignedTo: template.assignedTo,
+      propertyId: template.propertyId,
+      createdBy: template.createdBy,
+      recurringParentId: template._id,
+    });
+
+    if (newTask.assignedTo.length > 0) {
+      // eslint-disable-next-line no-await-in-loop
+      await notifyRecipients(
+        newTask.assignedTo.map((id) => id.toString()),
+        'New task assigned',
+        `You have been assigned to: ${newTask.title}`,
+        'task_assigned'
+      );
+    }
+
+    // eslint-disable-next-line no-await-in-loop
+    await logActivity(template.createdBy, 'task.recurring.generate', `Task:${newTask._id}`, {
+      templateId: template._id.toString(),
+    });
+
+    template.recurrence = {
+      ...recurrence,
+      nextRunAt: advanceRecurrence(recurrence.nextRunAt, recurrence.frequency, recurrence.interval),
+    };
+    // eslint-disable-next-line no-await-in-loop
+    await template.save();
+  }
+
+  // eslint-disable-next-line no-console
+  console.log(`[reminders] recurring tasks: ${templates.length} new instance(s) generated`);
 }
 
 // ---------------------------------------------------------------------------

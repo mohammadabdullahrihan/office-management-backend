@@ -21,6 +21,7 @@ export const createLeaveRequestSchema = z.object({
   startDate: z.coerce.date(),
   endDate: z.coerce.date(),
   reason: z.string().min(2, 'Reason is required'),
+  type: z.enum(['casual', 'sick', 'earned', 'unpaid']).default('casual'),
 });
 
 export const reviewLeaveRequestSchema = z.object({

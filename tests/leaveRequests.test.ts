@@ -106,3 +106,62 @@ describe('PATCH /api/leave-requests/:id', () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe('GET /api/leave-requests/balance/:target', () => {
+  it('defaults new leave requests to type "casual" and reduces the balance once approved', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/leave-requests')
+      .set(...authHeader(empToken))
+      // Mon 2026-06-01 .. Wed 2026-06-03 = 3 business days, no weekend in range.
+      .send({ startDate: '2026-06-01', endDate: '2026-06-03', reason: 'Trip' });
+    expect(created.body.data.leaveRequest.type).toBe('casual');
+
+    await request(app)
+      .patch(`/api/leave-requests/${created.body.data.leaveRequest._id}`)
+      .set(...authHeader(adminToken))
+      .send({ status: 'approved' });
+
+    const res = await request(app).get('/api/leave-requests/balance/me').set(...authHeader(empToken));
+    expect(res.status).toBe(200);
+    const casual = res.body.data.balance.find((b: { type: string }) => b.type === 'casual');
+    expect(casual.allocated).toBe(10);
+    expect(casual.used).toBe(3);
+    expect(casual.remaining).toBe(7);
+  });
+
+  it('a pending (not yet approved) request does not count against the balance', async () => {
+    const { accessToken: empToken } = await createUser({ role: 'employee' });
+    await request(app)
+      .post('/api/leave-requests')
+      .set(...authHeader(empToken))
+      .send({ startDate: '2026-06-01', endDate: '2026-06-03', reason: 'Trip', type: 'sick' });
+
+    const res = await request(app).get('/api/leave-requests/balance/me').set(...authHeader(empToken));
+    const sick = res.body.data.balance.find((b: { type: string }) => b.type === 'sick');
+    expect(sick.used).toBe(0);
+    expect(sick.remaining).toBe(10);
+  });
+
+  it('a plain employee cannot view another employee’s balance', async () => {
+    const { accessToken: empAToken } = await createUser({ role: 'employee' });
+    const { user: empB } = await createUser({ role: 'employee' });
+
+    const res = await request(app)
+      .get(`/api/leave-requests/balance/${empB._id}`)
+      .set(...authHeader(empAToken));
+    expect(res.status).toBe(403);
+  });
+
+  it('admin can view any employee’s balance', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { user: employee } = await createUser({ role: 'employee' });
+
+    const res = await request(app)
+      .get(`/api/leave-requests/balance/${employee._id}`)
+      .set(...authHeader(adminToken));
+    expect(res.status).toBe(200);
+    expect(res.body.data.balance).toHaveLength(3);
+  });
+});

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { FilterQuery } from 'mongoose';
 import { Task, ITask } from '../models/Task';
 import { User, IUser } from '../models/User';
+import { Property, IProperty } from '../models/Property';
 import { asyncHandler } from '../utils/asyncHandler';
 import { scopeTaskFilter } from '../utils/scope';
 import { sendSuccess } from '../utils/ApiResponse';
@@ -23,7 +24,7 @@ function escapeRegex(value: string): string {
 export const search = asyncHandler(async (req: Request, res: Response) => {
   const q = String(req.query.q ?? '').trim();
   if (!q) {
-    sendSuccess(res, { tasks: [], users: [] }, 'Search results');
+    sendSuccess(res, { tasks: [], users: [], properties: [] }, 'Search results');
     return;
   }
 
@@ -49,7 +50,17 @@ export const search = asyncHandler(async (req: Request, res: Response) => {
     ? User.find(userFilter).limit(SEARCH_LIMIT).select('name email role avatarUrl').lean()
     : Promise.resolve([]);
 
-  const [tasks, users] = await Promise.all([taskPromise, userPromise]);
+  // Properties have no role-based visibility restriction (see
+  // properties.controller.ts's listProperties — every role can list them),
+  // so this is a plain regex match on title/address, same shape as tasks.
+  const propertyFilter: FilterQuery<IProperty> = { $or: [{ title: regex }, { address: regex }] };
+  const propertyPromise = Property.find(propertyFilter)
+    .sort({ updatedAt: -1 })
+    .limit(SEARCH_LIMIT)
+    .select('title address status')
+    .lean();
 
-  sendSuccess(res, { tasks, users }, 'Search results');
+  const [tasks, users, properties] = await Promise.all([taskPromise, userPromise, propertyPromise]);
+
+  sendSuccess(res, { tasks, users, properties }, 'Search results');
 });

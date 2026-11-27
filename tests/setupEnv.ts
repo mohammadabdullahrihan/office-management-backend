@@ -27,3 +27,6 @@ process.env.CORS_ORIGIN = 'http://localhost:5173';
 process.env.CLOUDINARY_URL = '';
 process.env.VAPID_PUBLIC_KEY = '';
 process.env.VAPID_PRIVATE_KEY = '';
+process.env.SMTP_HOST = '';
+process.env.SMTP_USER = '';
+process.env.SMTP_PASS = '';

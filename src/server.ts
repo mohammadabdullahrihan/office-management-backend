@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { connectDB } from './config/db';
 import { env } from './config/env';
 import { startReminderScheduler } from './services/reminders';
+import { startDigestScheduler } from './services/digest';
 
 async function bootstrap(): Promise<void> {
   await connectDB();
@@ -11,6 +12,7 @@ async function bootstrap(): Promise<void> {
   // when the DB isn't connected, so it's always safe to register here
   // regardless of connectDB()'s outcome.
   startReminderScheduler();
+  startDigestScheduler();
 
   const app = createApp();
 

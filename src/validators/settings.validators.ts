@@ -27,6 +27,15 @@ export const updateSettingsSchema = z.object({
     .string()
     .refine((tz) => Intl.supportedValuesOf('timeZone').includes(tz), 'timezone must be a valid IANA timezone, e.g. Asia/Dhaka')
     .optional(),
+  leavePolicy: z
+    .object({
+      casual: z.number().nonnegative(),
+      sick: z.number().nonnegative(),
+      earned: z.number().nonnegative(),
+    })
+    .optional(),
+  mileageRatePerKm: z.number().nonnegative().optional(),
+  escalationAfterDays: z.number().int().positive().optional(),
 });
 
 export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;

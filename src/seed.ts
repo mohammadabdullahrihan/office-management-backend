@@ -11,6 +11,11 @@ import { Notification } from './models/Notification';
 import { ActivityLog } from './models/ActivityLog';
 import { TaskComment } from './models/TaskComment';
 import { LeaveRequest } from './models/LeaveRequest';
+import { Property } from './models/Property';
+import { TaskTemplate } from './models/TaskTemplate';
+import { AttendanceCorrectionRequest } from './models/AttendanceCorrectionRequest';
+import { ExpenseClaim } from './models/ExpenseClaim';
+import { Settings } from './models/Settings';
 
 const SALT_ROUNDS = 10;
 
@@ -95,6 +100,11 @@ async function seed(): Promise<void> {
     LeaveRequest.deleteMany({}),
     Notification.deleteMany({}),
     ActivityLog.deleteMany({}),
+    Property.deleteMany({}),
+    TaskTemplate.deleteMany({}),
+    AttendanceCorrectionRequest.deleteMany({}),
+    ExpenseClaim.deleteMany({}),
+    Settings.deleteMany({}),
   ]);
 
   console.log('[seed] Creating teams...');
@@ -125,6 +135,81 @@ async function seed(): Promise<void> {
   ctgTeam.moderatorId = modCtg._id;
   await Promise.all([dhakaTeam.save(), ctgTeam.save()]);
 
+  console.log('[seed] Creating org settings (office location, holidays, leave policy, mileage rate)...');
+  await Settings.create({
+    officeLocation: OFFICE_LOCATIONS.dhaka,
+    geofenceRadiusMeters: 150,
+    workingHours: { start: '09:00', end: '18:00' },
+    // A mix of past and future dates so both the admin's Settings list and
+    // the employee's "Upcoming holidays" card (TodayPage) have something to
+    // show, not just an empty state.
+    holidays: [dateKey(daysFromNow(-20)), dateKey(daysFromNow(10)), dateKey(daysFromNow(25)), dateKey(daysFromNow(60))],
+    leavePolicy: { casual: 10, sick: 10, earned: 15 },
+    mileageRatePerKm: 10,
+    escalationAfterDays: 2,
+  });
+
+  console.log('[seed] Creating properties...');
+  const propertyDefs = [
+    { tag: 'gulshan', title: 'Gulshan Tower, Block C', address: 'Gulshan-2, Dhaka', lat: 23.7925, lng: 90.4078, status: 'available', contactName: 'Kabir Uddin', contactPhone: '+8801711000001', notes: 'High-rise commercial tower, 12 floors.' },
+    { tag: 'bashundhara', title: 'Bashundhara R/A, Plot 42', address: 'Bashundhara R/A, Dhaka', lat: 23.8223, lng: 90.4265, status: 'sold', contactName: 'Rehana Begum', contactPhone: '+8801711000002' },
+    { tag: 'purbachal', title: 'Purbachal Sector 19 Plot', address: 'Purbachal, Dhaka', lat: 23.8759, lng: 90.3795, status: 'reserved' },
+    { tag: 'uttara', title: 'Uttara Sector 11, Apartment 4B', address: 'Uttara, Dhaka', lat: 23.8759, lng: 90.3985, status: 'rented', contactName: 'Jamal Hossain', contactPhone: '+8801711000003' },
+    { tag: 'dhanmondi', title: 'Dhanmondi Lake View, Road 8', address: 'Dhanmondi, Dhaka', lat: 23.7461, lng: 90.3742, status: 'available' },
+    { tag: 'khulshi', title: 'Khulshi Hillside Residency, Block A', address: 'Khulshi, Chattogram', lat: 22.3654, lng: 91.8072, status: 'available', contactName: 'Faisal Karim', contactPhone: '+8801811000001' },
+    { tag: 'agrabad', title: 'Agrabad Commercial Plot 14', address: 'Agrabad, Chattogram', lat: 22.3247, lng: 91.8118, status: 'rented' },
+    { tag: 'halishahar', title: 'Halishahar Sea View Apartments', address: 'Halishahar, Chattogram', lat: 22.3298, lng: 91.7622, status: 'reserved' },
+  ] as const;
+  const properties = await Property.insertMany(
+    propertyDefs.map(({ tag: _tag, ...p }) => ({ ...p, createdBy: admin._id }))
+  );
+  const propertyByTag = new Map<string, Types.ObjectId>(propertyDefs.map((def, i) => [def.tag, properties[i]._id]));
+
+  console.log('[seed] Creating task templates...');
+  await TaskTemplate.insertMany([
+    {
+      name: 'Site inspection checklist',
+      title: 'Site inspection',
+      description: 'Standard structural and safety inspection.',
+      priority: 'high',
+      tags: ['inspection'],
+      checklist: [
+        { text: 'Check structural integrity' },
+        { text: 'Inspect electrical wiring' },
+        { text: 'Check fire safety equipment' },
+        { text: 'Photograph any defects' },
+      ],
+      createdBy: admin._id,
+    },
+    {
+      name: 'Client handover checklist',
+      title: 'Client handover',
+      description: 'Final walkthrough and key handover with the buyer.',
+      priority: 'medium',
+      tags: ['handover'],
+      checklist: [
+        { text: 'Confirm down payment cheque with client' },
+        { text: 'Collect signed handover form' },
+        { text: 'Verify keys and access cards are ready' },
+        { text: 'Schedule final walkthrough time' },
+      ],
+      createdBy: admin._id,
+    },
+    {
+      name: 'Land survey checklist',
+      title: 'Land survey',
+      description: 'Verify plot boundaries against the municipal survey map.',
+      priority: 'medium',
+      tags: ['survey'],
+      checklist: [
+        { text: 'Verify plot boundaries' },
+        { text: 'Cross-check municipal records' },
+        { text: 'Mark boundary pillars' },
+      ],
+      createdBy: modDhaka._id,
+    },
+  ]);
+
   console.log('[seed] Creating tasks across both teams and all kanban statuses...');
   const dhakaCreated = await Task.insertMany(
     DHAKA_TASKS.map((t, i) => ({
@@ -136,6 +221,7 @@ async function seed(): Promise<void> {
       assignedTo: assignFrom(dhakaEmployees, i),
       tags: t.tags,
       attachments: [],
+      propertyId: propertyByTag.get(t.tags[1]) ?? null,
       createdBy: i % 3 === 0 ? admin._id : modDhaka._id,
     }))
   );
@@ -149,10 +235,33 @@ async function seed(): Promise<void> {
       assignedTo: assignFrom(ctgEmployees, i),
       tags: t.tags,
       attachments: [],
+      propertyId: propertyByTag.get(t.tags[1]) ?? null,
       createdBy: i % 2 === 0 ? modCtg._id : admin._id,
     }))
   );
   const allTasks = [...dhakaCreated, ...ctgCreated];
+
+  console.log('[seed] Creating a recurring task template with one already-generated instance...');
+  const recurringTemplate = await Task.create({
+    title: 'Weekly site safety walkthrough',
+    description: 'Recurring walkthrough of all active sites to check safety compliance.',
+    status: 'todo',
+    priority: 'medium',
+    assignedTo: [modDhaka._id],
+    tags: ['safety', 'recurring'],
+    createdBy: admin._id,
+    recurrence: { frequency: 'weekly', interval: 1, nextRunAt: daysFromNow(3) },
+  });
+  await Task.create({
+    title: recurringTemplate.title,
+    description: recurringTemplate.description,
+    status: 'done',
+    priority: 'medium',
+    assignedTo: [modDhaka._id],
+    tags: recurringTemplate.tags,
+    createdBy: admin._id,
+    recurringParentId: recurringTemplate._id,
+  });
 
   console.log('[seed] Adding checklists to a few tasks...');
   const clientHandoverChecklist = dhakaCreated[3]; // Client handover — Bashundhara Plot 42
@@ -270,11 +379,89 @@ async function seed(): Promise<void> {
         note: VISIT_NOTES[(i + v) % VISIT_NOTES.length],
         imageUrl: '',
         timestamp: daysFromNow(-((i + v) % 10)),
+        // Mirrors visits.controller.ts's createVisit — inherited from the
+        // parent task, not independently chosen, so "visits per property"
+        // stays consistent even for these directly-inserted seed rows.
+        propertyId: task.propertyId ?? null,
       });
     }
   });
-  await Visit.insertMany(visitDocs);
+  const createdVisits = await Visit.insertMany(visitDocs);
   console.log(`[seed]   -> ${visitDocs.length} visits created.`);
+
+  console.log('[seed] Creating attendance correction requests...');
+  await AttendanceCorrectionRequest.insertMany([
+    {
+      userId: dhakaEmployees[1]._id,
+      date: dateKey(daysFromNow(-2)),
+      type: 'office',
+      requestedCheckIn: setHour(daysFromNow(-2), 9, 0),
+      reason: 'Forgot to check in — arrived on time.',
+      status: 'pending',
+    },
+    {
+      userId: ctgEmployees[2]._id,
+      date: dateKey(daysFromNow(-5)),
+      type: 'field',
+      requestedCheckOut: setHour(daysFromNow(-5), 18, 0),
+      reason: 'Phone died before check-out.',
+      status: 'approved',
+      reviewedBy: modCtg._id,
+    },
+    {
+      userId: dhakaEmployees[3]._id,
+      date: dateKey(daysFromNow(-8)),
+      type: 'office',
+      requestedCheckIn: setHour(daysFromNow(-8), 8, 45),
+      reason: 'App crashed during check-in.',
+      status: 'rejected',
+      reviewedBy: modDhaka._id,
+    },
+  ]);
+
+  console.log('[seed] Creating expense claims...');
+  await ExpenseClaim.insertMany([
+    {
+      userId: dhakaEmployees[0]._id,
+      taskId: dhakaCreated[0]._id,
+      visitId: createdVisits.find((v) => String(v.taskId) === String(dhakaCreated[0]._id))?._id ?? null,
+      category: 'mileage',
+      distanceKm: 12,
+      amount: 120,
+      description: 'Travel to Gulshan Tower site',
+      date: daysFromNow(-1),
+      status: 'pending',
+    },
+    {
+      userId: dhakaEmployees[2]._id,
+      category: 'transport',
+      amount: 250,
+      description: 'CNG fare to the land office for document verification',
+      date: daysFromNow(-4),
+      status: 'approved',
+      reviewedBy: modDhaka._id,
+    },
+    {
+      userId: ctgEmployees[0]._id,
+      taskId: ctgCreated[2]._id,
+      visitId: createdVisits.find((v) => String(v.taskId) === String(ctgCreated[2]._id))?._id ?? null,
+      category: 'mileage',
+      distanceKm: 8,
+      amount: 80,
+      description: 'Travel to Halishahar site',
+      date: daysFromNow(-2),
+      status: 'pending',
+    },
+    {
+      userId: ctgEmployees[1]._id,
+      category: 'other',
+      amount: 500,
+      description: 'Printing survey documents',
+      date: daysFromNow(-6),
+      status: 'rejected',
+      reviewedBy: modCtg._id,
+    },
+  ]);
 
   console.log('[seed] Creating leave requests...');
   await LeaveRequest.insertMany([
@@ -284,6 +471,7 @@ async function seed(): Promise<void> {
       endDate: daysFromNow(7),
       reason: 'Family wedding out of town.',
       status: 'pending',
+      type: 'casual',
     },
     {
       userId: dhakaEmployees[2]._id,
@@ -292,6 +480,7 @@ async function seed(): Promise<void> {
       reason: 'Medical appointment.',
       status: 'approved',
       reviewedBy: modDhaka._id,
+      type: 'sick',
     },
     {
       userId: ctgEmployees[1]._id,
@@ -299,6 +488,7 @@ async function seed(): Promise<void> {
       endDate: daysFromNow(2),
       reason: 'Personal errand — half-day needed.',
       status: 'pending',
+      type: 'casual',
     },
     {
       userId: ctgEmployees[0]._id,
@@ -307,6 +497,7 @@ async function seed(): Promise<void> {
       reason: 'Overlapping with a critical client handover; requesting reschedule.',
       status: 'rejected',
       reviewedBy: modCtg._id,
+      type: 'earned',
     },
     {
       userId: dhakaEmployees[3]._id,
@@ -314,6 +505,7 @@ async function seed(): Promise<void> {
       endDate: daysFromNow(16),
       reason: 'Annual leave.',
       status: 'pending',
+      type: 'earned',
     },
   ]);
 
@@ -357,8 +549,9 @@ async function seed(): Promise<void> {
   });
   console.log('==================================================');
   console.log(
-    ` ${allTasks.length} tasks · ${attendanceDocs.length} attendance records · ${visitDocs.length} visits · ` +
-      `5 leave requests · ${notificationDocs.length} notifications · 2 teams · ${users.length} users`
+    ` ${allTasks.length + 2} tasks (incl. 1 recurring template + 1 generated instance) · ${attendanceDocs.length} attendance records · ${visitDocs.length} visits · ` +
+      `5 leave requests · 3 attendance corrections · 4 expense claims · ${properties.length} properties · 3 task templates · ` +
+      `${notificationDocs.length} notifications · 2 teams · ${users.length} users`
   );
   console.log('==================================================\n');
 
@@ -398,6 +591,15 @@ function setHour(base: Date, hour: number, minute: number): Date {
   const date = new Date(base);
   date.setHours(hour, minute, 0, 0);
   return date;
+}
+
+/** "YYYY-MM-DD" in local time — matches Settings.holidays' and
+ * AttendanceCorrectionRequest.date's plain-string convention. */
+function dateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 seed().catch((error) => {

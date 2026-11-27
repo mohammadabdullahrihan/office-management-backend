@@ -7,6 +7,9 @@ export type NotificationType =
   | 'deadline_reminder'
   | 'checkin_reminder'
   | 'leave_status'
+  | 'task_escalated'
+  | 'attendance_correction_status'
+  | 'expense_status'
   | 'general';
 
 export interface INotification extends Document {
@@ -34,6 +37,9 @@ const notificationSchema = new Schema<INotification>(
         'deadline_reminder',
         'checkin_reminder',
         'leave_status',
+        'task_escalated',
+        'attendance_correction_status',
+        'expense_status',
         'general',
       ],
       default: 'general',

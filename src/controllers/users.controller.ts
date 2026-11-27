@@ -165,6 +165,11 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   if (body.role !== undefined && req.user!.role === 'admin') user.role = body.role;
   if (body.password) user.passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
   if (revokesSessions) user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  // Merge, not replace — omitted keys keep whatever the user already had
+  // (including the schema's own per-key defaults for a brand-new document).
+  if (body.notificationPreferences !== undefined) {
+    user.notificationPreferences = { ...user.notificationPreferences, ...body.notificationPreferences };
+  }
 
   await user.save();
 

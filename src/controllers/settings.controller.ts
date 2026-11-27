@@ -12,6 +12,9 @@ const DEFAULT_SETTINGS = {
   workingHours: { start: '09:00', end: '18:00' },
   holidays: [] as string[],
   timezone: 'Asia/Dhaka',
+  leavePolicy: { casual: 10, sick: 10, earned: 15 },
+  mileageRatePerKm: 10,
+  escalationAfterDays: 2,
 };
 
 /**

@@ -10,6 +10,10 @@ export interface IVisit extends Document {
   note?: string;
   imageUrl?: string;
   timestamp: Date;
+  /** Copied from the parent Task's own `propertyId` at creation time (see
+   * visits.controller.ts's createVisit) — not independently settable, so a
+   * property's visit count always matches "visits under one of its tasks". */
+  propertyId?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -24,6 +28,7 @@ const visitSchema = new Schema<IVisit>(
     note: { type: String, trim: true },
     imageUrl: { type: String },
     timestamp: { type: Date, default: Date.now },
+    propertyId: { type: Schema.Types.ObjectId, ref: 'Property', default: null },
   },
   { timestamps: true }
 );

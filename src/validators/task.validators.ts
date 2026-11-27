@@ -1,5 +1,15 @@
 import { z } from 'zod';
 
+// Only meaningful on a new "master"/template task — see Task.ts's
+// recurrence doc comment. `nextRunAt` isn't accepted from the client: the
+// first occurrence is computed server-side from `frequency`/`interval` so a
+// client can't submit a stale or nonsensical starting point.
+const createRecurrenceSchema = z.object({
+  frequency: z.enum(['daily', 'weekly', 'monthly']),
+  interval: z.number().int().min(1).default(1),
+  endDate: z.coerce.date().nullable().optional(),
+});
+
 export const createTaskSchema = z.object({
   title: z.string().min(2, 'Title must be at least 2 characters'),
   description: z.string().optional(),
@@ -9,6 +19,8 @@ export const createTaskSchema = z.object({
   assignedTo: z.array(z.string()).default([]),
   tags: z.array(z.string()).default([]),
   attachments: z.array(z.string()).default([]),
+  propertyId: z.string().nullable().optional(),
+  recurrence: createRecurrenceSchema.optional(),
 });
 
 export const updateTaskSchema = z.object({
@@ -20,6 +32,7 @@ export const updateTaskSchema = z.object({
   assignedTo: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
   attachments: z.array(z.string()).optional(),
+  propertyId: z.string().nullable().optional(),
 });
 
 export const createCommentSchema = z.object({

@@ -1,5 +1,7 @@
 import request from 'supertest';
 import { app, createUser, authHeader } from './helpers';
+import { Task } from '../src/models/Task';
+import { checkRecurringTasks } from '../src/services/reminders';
 
 async function createTaskAs(token: string, overrides: Record<string, unknown> = {}) {
   return request(app)
@@ -85,6 +87,23 @@ describe('GET /api/tasks — role scoping', () => {
     const quiet = res.body.data.find((t: { title: string }) => t.title === 'Quiet task');
     expect(busy).toEqual(expect.objectContaining({ commentsCount: 2, visitsCount: 1 }));
     expect(quiet).toEqual(expect.objectContaining({ commentsCount: 0, visitsCount: 0 }));
+  });
+
+  it('filters by ?recurringParentId= (a template task’s generated instances)', async () => {
+    const { accessToken: adminToken, user: admin } = await createUser({ role: 'admin' });
+    const template = await Task.create({
+      title: 'Weekly inspection',
+      status: 'todo',
+      createdBy: admin._id,
+      recurrence: { frequency: 'daily', interval: 1, nextRunAt: new Date('2020-01-01T00:00:00') },
+    });
+    await checkRecurringTasks(new Date('2020-01-02T00:00:00'));
+
+    const res = await request(app).get(`/api/tasks?recurringParentId=${template._id}`).set(...authHeader(adminToken));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toHaveLength(1);
+    expect(res.body.data[0].title).toBe('Weekly inspection');
+    expect(res.body.data[0].recurringParentId).toBe(template._id.toString());
   });
 });
 

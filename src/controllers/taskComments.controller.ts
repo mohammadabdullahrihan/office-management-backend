@@ -3,13 +3,12 @@ import { Types } from 'mongoose';
 import { TaskComment } from '../models/TaskComment';
 import { Task, ITask } from '../models/Task';
 import { User } from '../models/User';
-import { Notification } from '../models/Notification';
-import { sendPushToUser } from '../services/push';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
+import { notifyUsers } from '../utils/notify';
 import { assertTaskAccess } from '../utils/scope';
 import { CreateCommentInput } from '../validators/task.validators';
 
@@ -69,18 +68,10 @@ export const createComment = asyncHandler(async (req: Request, res: Response) =>
   });
 
   if (mentions.length > 0) {
-    const title = 'You were mentioned in a comment';
-    const notificationBody = `On task "${task.title}": ${text.slice(0, 140)}`;
-    await Notification.insertMany(
-      mentions.map((userId) => ({
-        userId,
-        title,
-        body: notificationBody,
-        type: 'comment_mention' as const,
-      }))
-    );
-    mentions.forEach((userId) => {
-      sendPushToUser(userId, { title, body: notificationBody }).catch(() => undefined);
+    await notifyUsers(mentions, {
+      title: 'You were mentioned in a comment',
+      body: `On task "${task.title}": ${text.slice(0, 140)}`,
+      type: 'comment_mention',
     });
   }
 
