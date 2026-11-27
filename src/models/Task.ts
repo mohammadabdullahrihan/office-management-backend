@@ -72,5 +72,6 @@ taskSchema.index({ status: 1 });
 taskSchema.index({ assignedTo: 1 });
 taskSchema.index({ createdBy: 1 });
 taskSchema.index({ status: 1, priority: 1 });
+taskSchema.index({ status: 1, deadline: 1 }); // deadline reminders, overdue counts
 
 export const Task = model<ITask>('Task', taskSchema);

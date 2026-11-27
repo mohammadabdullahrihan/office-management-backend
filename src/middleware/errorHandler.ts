@@ -80,9 +80,12 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
 
   // eslint-disable-next-line no-console
   console.error('[error]', err);
+  // Internal error text (driver messages etc.) stays in the server log;
+  // production clients only ever see a generic message.
+  const exposeMessage = process.env.NODE_ENV !== 'production' && err instanceof Error;
   res.status(500).json({
     success: false,
-    message: err instanceof Error ? err.message : 'Internal server error',
+    message: exposeMessage ? (err as Error).message : 'Internal server error',
     errors: [],
   });
 }

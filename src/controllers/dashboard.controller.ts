@@ -11,6 +11,8 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
 import { describeAction, describeTarget } from '../utils/activityLabels';
 import { computeTeamStats } from '../utils/teamStats';
+import { myTeamMemberIds } from '../utils/scope';
+import { addBusinessDays, businessDateKey, dayBounds, getBusinessCalendar } from '../utils/businessTime';
 
 const TREND_DAYS = 7;
 const RECENT_ACTIVITY_LIMIT = 8;
@@ -26,16 +28,13 @@ function computeDeltaPct(current: number, previous: number): number | null {
   return Math.round(((current - previous) / previous) * 1000) / 10;
 }
 
-function startOfDay(date: Date): Date {
-  const d = new Date(date);
-  d.setHours(0, 0, 0, 0);
-  return d;
+// Day boundaries are business-calendar days (Settings.timezone), not host-local.
+function startOfDay(date: Date, tz: string): Date {
+  return dayBounds(date, tz).start;
 }
 
-function endOfDay(date: Date): Date {
-  const d = new Date(date);
-  d.setHours(23, 59, 59, 999);
-  return d;
+function endOfDay(date: Date, tz: string): Date {
+  return dayBounds(date, tz).end;
 }
 
 /**
@@ -45,26 +44,25 @@ function endOfDay(date: Date): Date {
  */
 export const getOverview = asyncHandler(async (req: Request, res: Response) => {
   const isModerator = req.user!.role === 'moderator';
-  const teamScopeUserIds = isModerator
-    ? await User.find({ teamId: req.user!.teamId }).distinct('_id')
-    : null;
+  // A moderator with no team gets an empty scope, never the whole org.
+  const teamScopeUserIds = isModerator ? await myTeamMemberIds(req) : null;
 
   const userFilter = teamScopeUserIds ? { _id: { $in: teamScopeUserIds } } : {};
   const taskAssigneeFilter = teamScopeUserIds ? { assignedTo: { $in: teamScopeUserIds } } : {};
   const attendanceFilter = teamScopeUserIds ? { userId: { $in: teamScopeUserIds } } : {};
   const visitFilter = teamScopeUserIds ? { userId: { $in: teamScopeUserIds } } : {};
 
+  const { timezone: tz } = await getBusinessCalendar();
   const today = new Date();
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
+  const todayStart = startOfDay(today, tz);
+  const todayEnd = endOfDay(today, tz);
 
   // Same weekday, one week back — the only fair apples-to-apples baseline we
   // have without a proper historical snapshot table (Tue vs Tue, not Tue vs
   // Mon, which would just reflect the weekly attendance/visit rhythm).
-  const lastWeekSameDay = new Date(today);
-  lastWeekSameDay.setDate(lastWeekSameDay.getDate() - 7);
-  const lastWeekStart = startOfDay(lastWeekSameDay);
-  const lastWeekEnd = endOfDay(lastWeekSameDay);
+  const lastWeekSameDay = addBusinessDays(today, -7, tz);
+  const lastWeekStart = startOfDay(lastWeekSameDay, tz);
+  const lastWeekEnd = endOfDay(lastWeekSameDay, tz);
 
   // Computed once upfront since buildAttendanceTrend needs the same headcount
   // to derive "absent" per day (total scoped employees minus present/late).
@@ -102,8 +100,8 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
       checkOut: null,
     }),
     buildTaskBreakdown(taskAssigneeFilter),
-    buildAttendanceTrend(attendanceFilter, totalEmployees),
-    buildTeamPerformance(isModerator ? req.user!.teamId : null),
+    buildAttendanceTrend(attendanceFilter, totalEmployees, tz),
+    buildTeamPerformance(isModerator ? req.user!.teamId ?? 'none' : null),
     buildRecentActivity(teamScopeUserIds),
     buildUpcomingDeadlines(taskAssigneeFilter, today),
   ]);
@@ -204,13 +202,12 @@ interface AttendanceFilter {
 // folds in early_checkout — they did show up, they just left early. "Absent"
 // isn't a stored status (see AttendanceCalendar's own derivation) — it's the
 // headcount gap: scoped employees minus everyone with a record that day.
-async function buildAttendanceTrend(baseFilter: AttendanceFilter, totalEmployeesInScope: number) {
+async function buildAttendanceTrend(baseFilter: AttendanceFilter, totalEmployeesInScope: number, tz: string) {
   const days: { date: string; present: number; late: number; absent: number }[] = [];
   for (let i = TREND_DAYS - 1; i >= 0; i -= 1) {
-    const day = new Date();
-    day.setDate(day.getDate() - i);
-    const dayStart = startOfDay(day);
-    const dayEnd = endOfDay(day);
+    const day = addBusinessDays(new Date(), -i, tz);
+    const dayStart = startOfDay(day, tz);
+    const dayEnd = endOfDay(day, tz);
     const dayFilter = { ...baseFilter, checkIn: { $gte: dayStart, $lte: dayEnd } };
     // eslint-disable-next-line no-await-in-loop
     const [present, late] = await Promise.all([
@@ -218,12 +215,14 @@ async function buildAttendanceTrend(baseFilter: AttendanceFilter, totalEmployees
       Attendance.countDocuments({ ...dayFilter, status: 'late' }),
     ]);
     const absent = Math.max(totalEmployeesInScope - present - late, 0);
-    days.push({ date: dayStart.toISOString().slice(0, 10), present, late, absent });
+    days.push({ date: businessDateKey(dayStart, tz), present, late, absent });
   }
   return days;
 }
 
+/** `scopedTeamId`: null = every team (admin); 'none' = a moderator with no team (no rows). */
 async function buildTeamPerformance(scopedTeamId: string | null) {
+  if (scopedTeamId === 'none') return [];
   const teams = scopedTeamId ? await Team.find({ _id: scopedTeamId }) : await Team.find();
 
   return Promise.all(

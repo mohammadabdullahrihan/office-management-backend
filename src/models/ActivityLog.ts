@@ -19,5 +19,7 @@ const activityLogSchema = new Schema<IActivityLog>({
 
 activityLogSchema.index({ actorId: 1, timestamp: -1 });
 activityLogSchema.index({ target: 1, timestamp: -1 });
+activityLogSchema.index({ timestamp: -1 }); // admin audit log, newest first
+activityLogSchema.index({ action: 1, timestamp: -1 }); // audit log action filter
 
 export const ActivityLog = model<IActivityLog>('ActivityLog', activityLogSchema);

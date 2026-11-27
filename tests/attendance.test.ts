@@ -56,13 +56,24 @@ describe('POST /api/attendance/check-in — geofence', () => {
     expect(res.status).toBe(201);
   });
 
-  it('allows check-in with no location at all (permission denied on the client)', async () => {
+  it('refuses an office check-in with no location — the geofence cannot be verified', async () => {
     await seedNeverLateSettings();
     const { accessToken } = await createUser();
     const res = await request(app)
       .post('/api/attendance/check-in')
       .set(...authHeader(accessToken))
       .send({ type: 'office' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/location is required/i);
+  });
+
+  it('still allows a field check-in with no location (permission denied on the client)', async () => {
+    await seedNeverLateSettings();
+    const { accessToken } = await createUser();
+    const res = await request(app)
+      .post('/api/attendance/check-in')
+      .set(...authHeader(accessToken))
+      .send({ type: 'field' });
     expect(res.status).toBe(201);
   });
 

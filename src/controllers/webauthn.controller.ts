@@ -18,7 +18,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { logActivity } from '../utils/activityLog';
-import { signAccessToken, signRefreshToken } from '../utils/jwt';
+import { issueSessionTokens } from '../utils/jwt';
 import { describeUserAgent } from '../utils/userAgent';
 import { setChallenge, takeChallenge } from '../services/webauthnChallengeStore';
 
@@ -54,7 +54,7 @@ export const getRegistrationOptions = asyncHandler(async (req: Request, res: Res
     },
   });
 
-  setChallenge(regChallengeKey(user._id.toString()), options.challenge);
+  await setChallenge(regChallengeKey(user._id.toString()), options.challenge);
 
   sendSuccess(res, { options }, 'Registration options generated');
 });
@@ -70,7 +70,7 @@ export const verifyRegistration = asyncHandler(async (req: Request, res: Respons
   if (!response) throw ApiError.badRequest('response is required');
 
   const userId = req.user!.id;
-  const expectedChallenge = takeChallenge(regChallengeKey(userId));
+  const expectedChallenge = await takeChallenge(regChallengeKey(userId));
   if (!expectedChallenge) {
     throw ApiError.badRequest('Registration ceremony expired or was never started. Please try again.');
   }
@@ -165,7 +165,7 @@ export const getLoginOptions = asyncHandler(async (req: Request, res: Response) 
     })),
   });
 
-  setChallenge(loginChallengeKey(email), options.challenge);
+  await setChallenge(loginChallengeKey(email), options.challenge);
 
   sendSuccess(res, { options }, 'Authentication options generated');
 });
@@ -186,7 +186,7 @@ export const verifyLogin = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized('Invalid email or password');
   }
 
-  const expectedChallenge = takeChallenge(loginChallengeKey(email));
+  const expectedChallenge = await takeChallenge(loginChallengeKey(email));
   if (!expectedChallenge) {
     throw ApiError.badRequest('Login ceremony expired or was never started. Please try again.');
   }
@@ -222,12 +222,7 @@ export const verifyLogin = asyncHandler(async (req: Request, res: Response) => {
   stored.lastUsedAt = new Date();
   await stored.save();
 
-  const accessToken = signAccessToken({
-    sub: user._id.toString(),
-    role: user.role,
-    teamId: user.teamId ? user.teamId.toString() : null,
-  });
-  const refreshToken = signRefreshToken({ sub: user._id.toString() });
+  const { accessToken, refreshToken } = issueSessionTokens(user);
 
   await logActivity(user._id, 'auth.login_webauthn', `User:${user._id}`);
 

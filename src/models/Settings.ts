@@ -11,6 +11,8 @@ export interface ISettings extends Document {
   geofenceRadiusMeters: number;
   workingHours: { start: string; end: string };
   holidays: string[];
+  /** IANA zone all working-hours / day-boundary logic runs in (utils/businessTime.ts). */
+  timezone: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,6 +29,7 @@ const settingsSchema = new Schema<ISettings>(
       end: { type: String, required: true, default: '18:00' },
     },
     holidays: { type: [String], default: [] },
+    timezone: { type: String, required: true, default: 'Asia/Dhaka' },
   },
   { timestamps: true }
 );

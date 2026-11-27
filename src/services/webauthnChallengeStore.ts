@@ -1,25 +1,26 @@
+import { WebAuthnChallenge } from '../models/WebAuthnChallenge';
+
 /**
  * Short-lived, single-use challenge store for the WebAuthn ceremony
- * (register or login). In-memory is fine here: this app runs as a single
- * Node process (see plan.md's architecture — no Redis/cluster in scope),
- * and a challenge only needs to survive the few seconds between the
- * "/options" call and the matching "/verify" call from the same browser.
- * A restart simply invalidates any in-flight ceremony, which is harmless
- * — the user just retries.
+ * (register or login). Backed by MongoDB rather than an in-memory Map: on a
+ * serverless deploy the "/options" and matching "/verify" requests can hit
+ * different instances, and an in-memory challenge would simply be missing
+ * on the second one.
  */
 const TTL_MS = 5 * 60 * 1000; // 5 minutes — generous for a biometric prompt
 
-type Entry = { challenge: string; expiresAt: number };
-const store = new Map<string, Entry>();
-
-export function setChallenge(key: string, challenge: string): void {
-  store.set(key, { challenge, expiresAt: Date.now() + TTL_MS });
+/** Starting a new ceremony for the same key replaces any previous challenge. */
+export async function setChallenge(key: string, challenge: string): Promise<void> {
+  await WebAuthnChallenge.updateOne(
+    { key },
+    { $set: { challenge, expiresAt: new Date(Date.now() + TTL_MS) } },
+    { upsert: true }
+  );
 }
 
-/** Single-use: reading a challenge always removes it, so it can't be replayed. */
-export function takeChallenge(key: string): string | null {
-  const entry = store.get(key);
-  store.delete(key);
-  if (!entry || Date.now() > entry.expiresAt) return null;
+/** Single-use: reading a challenge atomically removes it, so it can't be replayed. */
+export async function takeChallenge(key: string): Promise<string | null> {
+  const entry = await WebAuthnChallenge.findOneAndDelete({ key }).lean();
+  if (!entry || entry.expiresAt.getTime() < Date.now()) return null;
   return entry.challenge;
 }

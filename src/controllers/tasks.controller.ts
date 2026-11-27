@@ -1,7 +1,6 @@
 import { Request, Response } from 'express';
 import { FilterQuery, Types } from 'mongoose';
 import { Task, ITask } from '../models/Task';
-import { User } from '../models/User';
 import { ActivityLog } from '../models/ActivityLog';
 import { TaskComment } from '../models/TaskComment';
 import { Visit } from '../models/Visit';
@@ -13,6 +12,10 @@ import { logActivity } from '../utils/activityLog';
 import { Notification } from '../models/Notification';
 import { sendPushToUser } from '../services/push';
 import { CreateTaskInput, UpdateTaskInput } from '../validators/task.validators';
+import { assertAssignable, assertTaskAccess, scopeTaskFilter, teamMemberIds } from '../utils/scope';
+
+/** Fields an assigned employee may change on their own task (everything else is admin/moderator-only). */
+const EMPLOYEE_EDITABLE_TASK_FIELDS = new Set<keyof UpdateTaskInput>(['status', 'attachments']);
 
 /**
  * GET /api/tasks (query: status, assignee, teamId)
@@ -27,18 +30,14 @@ export const listTasks = asyncHandler(async (req: Request, res: Response) => {
   if (req.query.status) filter.status = req.query.status;
   if (req.query.assignee) filter.assignedTo = req.query.assignee;
 
-  let teamId = req.query.teamId as string | undefined;
-  if (req.user!.role === 'moderator') {
-    teamId = req.user!.teamId || teamId;
-  }
-  if (teamId) {
-    const teamUserIds = await User.find({ teamId }).distinct('_id');
-    filter.assignedTo = { $in: teamUserIds };
+  // Admin-only team filter; a moderator is always pinned to their own team
+  // by scopeTaskFilter below, whatever ?teamId= says.
+  if (req.user!.role === 'admin' && req.query.teamId) {
+    const teamUserIds = await teamMemberIds(String(req.query.teamId));
+    filter.$and = [{ assignedTo: { $in: teamUserIds } }];
   }
 
-  if (req.user!.role === 'employee') {
-    filter.assignedTo = req.user!.id;
-  }
+  await scopeTaskFilter(req, filter);
 
   const [items, total] = await Promise.all([
     Task.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('assignedTo', 'name email avatarUrl'),
@@ -82,7 +81,7 @@ export const getTask = asyncHandler(async (req: Request, res: Response) => {
   // task genuinely assigned to them.
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
   await task.populate('assignedTo', 'name email avatarUrl');
   sendSuccess(res, { task }, 'Task fetched');
 });
@@ -90,6 +89,7 @@ export const getTask = asyncHandler(async (req: Request, res: Response) => {
 /** POST /api/tasks — admin & moderator can create; assigns to given users. */
 export const createTask = asyncHandler(async (req: Request, res: Response) => {
   const body = req.body as CreateTaskInput;
+  await assertAssignable(req, body.assignedTo);
 
   const task = await Task.create({
     ...body,
@@ -127,7 +127,22 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
   const body = req.body as UpdateTaskInput;
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
+
+  if (req.user!.role === 'employee') {
+    const forbidden = (Object.keys(body) as (keyof UpdateTaskInput)[]).filter(
+      (field) => body[field] !== undefined && !EMPLOYEE_EDITABLE_TASK_FIELDS.has(field)
+    );
+    if (forbidden.length > 0) {
+      throw ApiError.forbidden(`You can only update the status and attachments of your task (not: ${forbidden.join(', ')})`);
+    }
+  }
+  if (body.assignedTo !== undefined) {
+    // Only newly added assignees need checking — keeping an existing
+    // (possibly since-deactivated) assignee on the task must not block an edit.
+    const existing = task.assignedTo.map(String);
+    await assertAssignable(req, body.assignedTo.filter((id) => !existing.includes(String(id))));
+  }
 
   const previousAssignees = task.assignedTo.map((id) => id.toString());
 
@@ -177,8 +192,11 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
 export const deleteTask = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
+  // Comments and visits have no meaning without their task — remove them too
+  // rather than leaving orphans that still count toward reports.
+  await Promise.all([TaskComment.deleteMany({ taskId: task._id }), Visit.deleteMany({ taskId: task._id })]);
   await task.deleteOne();
 
   await logActivity(req.user!.id, 'task.delete', `Task:${req.params.id}`);
@@ -197,7 +215,7 @@ export const deleteTask = asyncHandler(async (req: Request, res: Response) => {
 export const listTaskActivity = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const { page, limit, skip } = getPagination(req);
   const filter = { target: `Task:${task._id}` };
@@ -210,16 +228,7 @@ export const listTaskActivity = asyncHandler(async (req: Request, res: Response)
   sendPaginated(res, { items, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
 });
 
-/**
- * Throws 403 if an employee tries to access a task not assigned to them.
- * Reused by any sub-resource controller (comments, visits, checklist) that
- * needs the same "can this user touch this task" check as `updateTask`.
- */
-export function assertTaskAccess(task: ITask, req: Request): void {
-  if (req.user!.role === 'employee') {
-    const isAssigned = task.assignedTo.some((id) => id.toString() === req.user!.id);
-    if (!isAssigned) {
-      throw ApiError.forbidden('You do not have access to this task');
-    }
-  }
-}
+// Re-exported for the sub-resource controllers (comments, visits, checklist)
+// that historically imported it from here. The implementation lives in
+// utils/scope.ts alongside the other row-scoping helpers.
+export { assertTaskAccess };

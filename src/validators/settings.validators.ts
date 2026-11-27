@@ -23,6 +23,10 @@ export const updateSettingsSchema = z.object({
   holidays: z
     .array(z.string().regex(isoDateRegex, 'holidays entries must be YYYY-MM-DD'))
     .optional(),
+  timezone: z
+    .string()
+    .refine((tz) => Intl.supportedValuesOf('timeZone').includes(tz), 'timezone must be a valid IANA timezone, e.g. Asia/Dhaka')
+    .optional(),
 });
 
 export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;

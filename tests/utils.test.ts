@@ -1,7 +1,13 @@
 import { distanceMeters } from '../src/utils/geo';
 import { generateTempPassword } from '../src/utils/password';
 import { signAccessToken, signRefreshToken, verifyAccessToken, verifyRefreshToken } from '../src/utils/jwt';
-import { timeOnDate } from '../src/utils/workingHours';
+import {
+  businessDateKey,
+  dayBounds,
+  isWeekend,
+  parseRangeParam,
+  wallClockOnDate,
+} from '../src/utils/businessTime';
 
 describe('utils/geo — distanceMeters', () => {
   it('returns ~0 for identical points', () => {
@@ -63,14 +69,41 @@ describe('utils/jwt', () => {
   });
 });
 
-describe('utils/workingHours — timeOnDate', () => {
-  it('applies HH:MM onto the reference date, same calendar day', () => {
-    const reference = new Date('2026-03-15T10:00:00');
-    const result = timeOnDate(reference, '09:30');
-    expect(result.getFullYear()).toBe(2026);
-    expect(result.getMonth()).toBe(2);
-    expect(result.getDate()).toBe(15);
-    expect(result.getHours()).toBe(9);
-    expect(result.getMinutes()).toBe(30);
+describe('utils/businessTime — Asia/Dhaka (UTC+6) regardless of host TZ', () => {
+  const TZ = 'Asia/Dhaka';
+
+  it('wallClockOnDate applies HH:mm in the business zone', () => {
+    // 10:00 UTC on 15 Mar = 16:00 Dhaka, same calendar day there.
+    const result = wallClockOnDate(new Date('2026-03-15T10:00:00Z'), '09:30', TZ);
+    expect(result.toISOString()).toBe('2026-03-15T03:30:00.000Z');
+  });
+
+  it('wallClockOnDate adds a grace period', () => {
+    expect(wallClockOnDate(new Date('2026-03-15T10:00:00Z'), '09:00', TZ, 30).toISOString()).toBe('2026-03-15T03:30:00.000Z');
+  });
+
+  it('dayBounds follows the Dhaka day, not the UTC day', () => {
+    // 20:30 UTC on the 5th is already 02:30 on the 6th in Dhaka.
+    const { start, end } = dayBounds(new Date('2026-11-05T20:30:00Z'), TZ);
+    expect(start.toISOString()).toBe('2026-11-05T18:00:00.000Z');
+    expect(end.toISOString()).toBe('2026-11-06T17:59:59.999Z');
+  });
+
+  it('businessDateKey uses the Dhaka calendar date', () => {
+    expect(businessDateKey(new Date('2026-11-05T20:30:00Z'), TZ)).toBe('2026-11-06');
+    expect(businessDateKey(new Date('2026-11-05T17:59:00Z'), TZ)).toBe('2026-11-05');
+  });
+
+  it('isWeekend is Friday + Saturday in Dhaka', () => {
+    expect(isWeekend(new Date('2026-11-05T20:30:00Z'), TZ)).toBe(true); // Fri 02:30 Dhaka (still Thu in UTC)
+    expect(isWeekend(new Date('2026-11-05T12:00:00Z'), TZ)).toBe(false); // Thu
+    expect(isWeekend(new Date('2026-11-07T12:00:00Z'), TZ)).toBe(true); // Sat
+    expect(isWeekend(new Date('2026-11-08T12:00:00Z'), TZ)).toBe(false); // Sun
+  });
+
+  it('parseRangeParam treats YYYY-MM-DD as a whole inclusive business day', () => {
+    expect(parseRangeParam('2026-11-30', TZ, 'start')!.toISOString()).toBe('2026-11-29T18:00:00.000Z');
+    expect(parseRangeParam('2026-11-30', TZ, 'end')!.toISOString()).toBe('2026-11-30T17:59:59.999Z');
+    expect(parseRangeParam('not-a-date', TZ, 'start')).toBeNull();
   });
 });

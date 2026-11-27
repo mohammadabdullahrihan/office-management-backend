@@ -16,8 +16,10 @@ export const listTeams = asyncHandler(async (req: Request, res: Response) => {
   const filter: FilterQuery<ITeam> = {};
 
   // Moderators only see their own team.
+  // `?? null`, not the raw value: an undefined filter key is dropped by
+  // Mongoose and would list every team for a moderator who has none.
   if (req.user!.role === 'moderator') {
-    filter._id = req.user!.teamId;
+    filter._id = req.user!.teamId ?? null;
   }
 
   const [items, total] = await Promise.all([
@@ -46,6 +48,9 @@ export const listTeams = asyncHandler(async (req: Request, res: Response) => {
 export const getTeam = asyncHandler(async (req: Request, res: Response) => {
   const team = await Team.findById(req.params.id).populate('moderatorId', 'name avatarUrl');
   if (!team) throw ApiError.notFound('Team not found');
+  if (req.user!.role === 'moderator' && String(team._id) !== String(req.user!.teamId)) {
+    throw ApiError.forbidden('You can only view your own team');
+  }
   const stats = await computeTeamStats(team._id);
   sendSuccess(res, { team: { ...team.toObject(), ...stats } }, 'Team fetched');
 });

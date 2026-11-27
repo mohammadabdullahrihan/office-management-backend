@@ -13,6 +13,13 @@ export interface IUser extends Document {
   teamId?: Types.ObjectId | null;
   status: UserStatus;
   avatarUrl?: string;
+  /**
+   * Embedded in every refresh token as `tv`. Bumping it (password change,
+   * role/team/status change, "sign out everywhere") invalidates every
+   * refresh token issued before the bump — see controllers/auth.controller.ts
+   * `refresh`. Access tokens are unaffected and simply expire (≤15 min).
+   */
+  tokenVersion: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,12 +34,14 @@ const userSchema = new Schema<IUser>(
     teamId: { type: Schema.Types.ObjectId, ref: 'Team', default: null },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     avatarUrl: { type: String },
+    tokenVersion: { type: Number, default: 0 },
   },
   {
     timestamps: true,
     toJSON: {
       transform: (_doc, ret: Record<string, unknown>) => {
         ret.passwordHash = undefined;
+        ret.tokenVersion = undefined;
         ret.__v = undefined;
         return ret;
       },

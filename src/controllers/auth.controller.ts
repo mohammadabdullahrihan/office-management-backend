@@ -4,7 +4,7 @@ import { User } from '../models/User';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
-import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../utils/jwt';
+import { issueSessionTokens, verifyRefreshToken } from '../utils/jwt';
 import { logActivity } from '../utils/activityLog';
 import {
   RegisterInput,
@@ -67,12 +67,7 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized('Invalid email or password');
   }
 
-  const accessToken = signAccessToken({
-    sub: user._id.toString(),
-    role: user.role,
-    teamId: user.teamId ? user.teamId.toString() : null,
-  });
-  const refreshToken = signRefreshToken({ sub: user._id.toString() });
+  const { accessToken, refreshToken } = issueSessionTokens(user);
 
   await logActivity(user._id, 'auth.login', `User:${user._id}`);
 
@@ -104,22 +99,29 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized('User no longer active');
   }
 
-  const accessToken = signAccessToken({
-    sub: user._id.toString(),
-    role: user.role,
-    teamId: user.teamId ? user.teamId.toString() : null,
-  });
+  // Revoked: the user's tokenVersion was bumped after this token was issued
+  // (password change, role/team/status change, or "sign out everywhere").
+  if ((payload.tv ?? 0) !== (user.tokenVersion ?? 0)) {
+    throw ApiError.unauthorized('Session has been revoked. Please sign in again.');
+  }
+
+  const { accessToken } = issueSessionTokens(user);
 
   sendSuccess(res, { accessToken }, 'Token refreshed');
 });
 
 /**
- * POST /api/auth/logout — stateless JWT logout. Client discards tokens;
- * this endpoint exists for a consistent API surface and audit logging.
+ * POST /api/auth/logout — the client discards its tokens. With `?all=true`
+ * the user's tokenVersion is bumped, revoking every refresh token on every
+ * device ("sign out everywhere").
  */
 export const logout = asyncHandler(async (req: Request, res: Response) => {
   if (req.user) {
-    await logActivity(req.user.id, 'auth.logout', `User:${req.user.id}`);
+    const all = req.query.all === 'true';
+    if (all) {
+      await User.updateOne({ _id: req.user.id }, { $inc: { tokenVersion: 1 } });
+    }
+    await logActivity(req.user.id, all ? 'auth.logout_all' : 'auth.logout', `User:${req.user.id}`);
   }
   sendSuccess(res, {}, 'Logged out successfully');
 });
@@ -152,9 +154,12 @@ export const changePassword = asyncHandler(async (req: Request, res: Response) =
   }
 
   user.passwordHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
+  // Revokes every other device's refresh token; this device gets a fresh
+  // pair below so the person who just changed their password stays signed in.
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
   await user.save();
 
   await logActivity(req.user!.id, 'auth.change_password', `User:${user._id}`);
 
-  sendSuccess(res, {}, 'Password changed successfully');
+  sendSuccess(res, issueSessionTokens(user), 'Password changed successfully');
 });

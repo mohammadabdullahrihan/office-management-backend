@@ -13,8 +13,8 @@ const router = Router();
 // path (see vercel.json's `crons` entry) — and when CRON_SECRET is set as a
 // Vercel env var, Vercel automatically attaches it as `Authorization: Bearer
 // <CRON_SECRET>` on that request, which is exactly what the controller
-// checks for. Also reachable by any other external cron service the same
-// way (or with `?secret=` for ones that can't set headers).
+// checks for. Any other external cron service must send the same Bearer
+// header (a `?secret=` query value is not accepted — it would leak into logs).
 router.get('/reminders', runReminders);
 
 export default router;

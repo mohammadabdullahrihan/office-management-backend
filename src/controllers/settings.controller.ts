@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
   geofenceRadiusMeters: 150,
   workingHours: { start: '09:00', end: '18:00' },
   holidays: [] as string[],
+  timezone: 'Asia/Dhaka',
 };
 
 /**

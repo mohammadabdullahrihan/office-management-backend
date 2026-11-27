@@ -10,6 +10,8 @@ export interface AccessTokenPayload {
 
 export interface RefreshTokenPayload {
   sub: string;
+  /** User.tokenVersion at issue time. Tokens issued before this field existed have none — treated as 0. */
+  tv?: number;
 }
 
 export function signAccessToken(payload: AccessTokenPayload): string {
@@ -20,6 +22,24 @@ export function signAccessToken(payload: AccessTokenPayload): string {
 export function signRefreshToken(payload: RefreshTokenPayload): string {
   const options: SignOptions = { expiresIn: env.jwtRefreshExpires as SignOptions['expiresIn'] };
   return jwt.sign(payload, env.jwtRefreshSecret, options);
+}
+
+/**
+ * Signs the access + refresh pair for a user. Must be called with the raw
+ * (unpopulated) user doc — `teamId.toString()` on a populated team yields
+ * "[object Object]".
+ */
+export function issueSessionTokens(user: {
+  _id: { toString(): string };
+  role: Role;
+  teamId?: { toString(): string } | null;
+  tokenVersion?: number;
+}): { accessToken: string; refreshToken: string } {
+  const sub = user._id.toString();
+  return {
+    accessToken: signAccessToken({ sub, role: user.role, teamId: user.teamId ? user.teamId.toString() : null }),
+    refreshToken: signRefreshToken({ sub, tv: user.tokenVersion ?? 0 }),
+  };
 }
 
 export function verifyAccessToken(token: string): AccessTokenPayload {

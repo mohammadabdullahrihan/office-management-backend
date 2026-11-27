@@ -6,7 +6,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { assertTaskAccess } from './tasks.controller';
+import { assertTaskAccess } from '../utils/scope';
 import { CreateVisitInput, UpdateVisitInput } from '../validators/task.validators';
 
 /**
@@ -35,7 +35,7 @@ function assertCanMutateVisit(
 export const listVisits = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const { page, limit, skip } = getPagination(req);
   const filter = { taskId: req.params.id };
@@ -55,7 +55,7 @@ export const listVisits = asyncHandler(async (req: Request, res: Response) => {
 export const createVisit = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   if (task.status === 'done') {
     throw ApiError.badRequest('Cannot add a visit to a task that is already done');
@@ -86,7 +86,7 @@ export const createVisit = asyncHandler(async (req: Request, res: Response) => {
 export const updateVisit = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const visit = await Visit.findOne({ _id: req.params.visitId, taskId: task._id });
   if (!visit) throw ApiError.notFound('Visit not found');
@@ -111,7 +111,7 @@ export const updateVisit = asyncHandler(async (req: Request, res: Response) => {
 export const deleteVisit = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const visit = await Visit.findOne({ _id: req.params.visitId, taskId: task._id });
   if (!visit) throw ApiError.notFound('Visit not found');

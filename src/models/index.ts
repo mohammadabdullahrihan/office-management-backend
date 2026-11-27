@@ -10,3 +10,5 @@ export * from './ActivityLog';
 export * from './ReminderLog';
 export * from './Settings';
 export * from './PushSubscription';
+export * from './WebAuthnCredential';
+export * from './WebAuthnChallenge';

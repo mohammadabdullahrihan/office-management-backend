@@ -4,14 +4,14 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { logActivity } from '../utils/activityLog';
-import { assertTaskAccess } from './tasks.controller';
+import { assertTaskAccess } from '../utils/scope';
 import { AddChecklistItemInput, UpdateChecklistItemInput } from '../validators/task.validators';
 
 /** POST /api/tasks/:id/checklist — {text} */
 export const addChecklistItem = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const { text } = req.body as AddChecklistItemInput;
 
@@ -36,7 +36,7 @@ export const addChecklistItem = asyncHandler(async (req: Request, res: Response)
 export const updateChecklistItem = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const item = task.checklist.id(req.params.itemId);
   if (!item) throw ApiError.notFound('Checklist item not found');
@@ -61,7 +61,7 @@ export const updateChecklistItem = asyncHandler(async (req: Request, res: Respon
 export const deleteChecklistItem = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const item = task.checklist.id(req.params.itemId);
   if (!item) throw ApiError.notFound('Checklist item not found');

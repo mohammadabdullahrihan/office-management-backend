@@ -3,6 +3,7 @@ import { FilterQuery } from 'mongoose';
 import { Task, ITask } from '../models/Task';
 import { User, IUser } from '../models/User';
 import { asyncHandler } from '../utils/asyncHandler';
+import { scopeTaskFilter } from '../utils/scope';
 import { sendSuccess } from '../utils/ApiResponse';
 
 const SEARCH_LIMIT = 6;
@@ -28,13 +29,8 @@ export const search = asyncHandler(async (req: Request, res: Response) => {
 
   const regex = new RegExp(escapeRegex(q), 'i');
 
-  const taskFilter: FilterQuery<ITask> = { title: regex };
-  if (req.user!.role === 'employee') {
-    taskFilter.assignedTo = req.user!.id;
-  } else if (req.user!.role === 'moderator') {
-    const teamUserIds = await User.find({ teamId: req.user!.teamId }).distinct('_id');
-    taskFilter.assignedTo = { $in: teamUserIds };
-  }
+  // Same visibility rules as GET /api/tasks (utils/scope.ts).
+  const taskFilter = await scopeTaskFilter(req, { title: regex } as FilterQuery<ITask>);
 
   const taskPromise = Task.find(taskFilter)
     .sort({ updatedAt: -1 })
@@ -42,7 +38,9 @@ export const search = asyncHandler(async (req: Request, res: Response) => {
     .select('title status priority')
     .lean();
 
-  const canSearchUsers = req.user!.role === 'admin' || req.user!.role === 'moderator';
+  // A moderator without a team can't search users at all (an unset teamId
+  // filter would otherwise match every teamless user).
+  const canSearchUsers = req.user!.role === 'admin' || (req.user!.role === 'moderator' && Boolean(req.user!.teamId));
   const userFilter: FilterQuery<IUser> = { $or: [{ name: regex }, { email: regex }] };
   if (req.user!.role === 'moderator') {
     userFilter.teamId = req.user!.teamId;

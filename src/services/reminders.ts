@@ -14,7 +14,8 @@ import { sendPushToUser } from './push';
 // isn't reachable/seeded for any reason, `getCheckinCutoff()` below falls
 // back to the documented default (09:00 + 30min grace) so this job never
 // breaks on that account.
-import { Settings } from '../models/Settings';
+import { LeaveRequest } from '../models/LeaveRequest';
+import { businessDateKey, dayBounds, getBusinessCalendar, isNonWorkingDay, wallClockOnDate } from '../utils/businessTime';
 import { isDbConnected } from '../config/db';
 
 // ---------------------------------------------------------------------------
@@ -26,7 +27,6 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 // Fallback used only when the Settings singleton can't be read (not yet
 // created, or DB hiccup). Swapping in a different fallback, or changing how
 // the real value is read, is a one-line change inside `getCheckinCutoff`.
-const DEFAULT_WORKING_HOURS_START = '09:00';
 const CHECKIN_GRACE_PERIOD_MINUTES = 30;
 
 // node-cron expressions: minute-granularity, always local server time (this
@@ -112,32 +112,6 @@ async function runGuarded(label: string, fn: () => Promise<void>): Promise<void>
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
-
-function startOfDay(date: Date): Date {
-  const d = new Date(date);
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
-function endOfDay(date: Date): Date {
-  const d = new Date(date);
-  d.setHours(23, 59, 59, 999);
-  return d;
-}
-
-function dateKey(date: Date): string {
-  return startOfDay(date).toISOString().slice(0, 10);
-}
-
-/**
- * Bangladesh work-week convention used throughout this codebase (weekend is
- * Friday + Saturday, not Saturday + Sunday) — mirrors the exact check in
- * `src/seed.ts`'s attendance generator, don't invent a different rule here.
- */
-function isWeekend(date: Date): boolean {
-  const day = date.getDay(); // 0=Sun ... 5=Fri, 6=Sat
-  return day === 5 || day === 6;
-}
 
 async function getAdminIds(): Promise<Types.ObjectId[]> {
   return User.find({ role: 'admin', status: 'active' }).distinct('_id');
@@ -301,33 +275,6 @@ async function checkLateCheckinReminders(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Reads the check-in cutoff (workingHours.start + grace period) from the
- * Settings singleton. Falls back to the documented default if Settings
- * hasn't been created yet or isn't reachable — this is the one place that
- * needs to change if the fallback or the source of truth ever changes.
- */
-async function getCheckinCutoff(reference: Date): Promise<Date> {
-  let start = DEFAULT_WORKING_HOURS_START;
-
-  try {
-    const settings = await Settings.findOne().lean();
-    if (settings?.workingHours?.start) {
-      start = settings.workingHours.start;
-    }
-  } catch {
-    // Settings collection unreachable/not migrated yet — use the default above.
-  }
-
-  const [hourStr, minuteStr] = start.split(':');
-  const hour = Number(hourStr);
-  const minute = Number(minuteStr);
-
-  const cutoff = new Date(reference);
-  cutoff.setHours(Number.isFinite(hour) ? hour : 9, (Number.isFinite(minute) ? minute : 0) + CHECKIN_GRACE_PERIOD_MINUTES, 0, 0);
-  return cutoff;
-}
-
-/**
  * Once per weekday, after the check-in cutoff has passed: any active
  * employee with no Attendance record yet today gets their moderator + all
  * admins notified once. Dedup: a `ReminderLog` row per (userId, date) —
@@ -337,21 +284,29 @@ async function getCheckinCutoff(reference: Date): Promise<Date> {
  * an existing model.
  */
 async function checkMissedCheckinReminders(now: Date = new Date()): Promise<void> {
-  if (isWeekend(now)) return;
+  // Every day boundary here is the *business* day (Settings.timezone), not
+  // the host's — on a UTC host the old local-time math put the cutoff six
+  // hours late and keyed the dedup ledger to the wrong date.
+  const calendar = await getBusinessCalendar();
+  const tz = calendar.timezone;
+  if (isNonWorkingDay(now, calendar)) return;
 
-  const cutoff = await getCheckinCutoff(now);
+  const cutoff = wallClockOnDate(now, calendar.workingHours.start, tz, CHECKIN_GRACE_PERIOD_MINUTES);
   if (now < cutoff) return;
 
-  const today = dateKey(now);
+  const today = businessDateKey(now, tz);
+  const { start: dayStart, end: dayEnd } = dayBounds(now, tz);
   const employees = await User.find({ role: 'employee', status: 'active' }).select('name teamId').lean();
   if (employees.length === 0) return;
 
-  const checkedInIds = await Attendance.find({
-    checkIn: { $gte: startOfDay(now), $lte: endOfDay(now) },
-  }).distinct('userId');
-  const checkedInSet = new Set(checkedInIds.map((id) => id.toString()));
+  const [checkedInIds, onLeaveIds] = await Promise.all([
+    Attendance.find({ checkIn: { $gte: dayStart, $lte: dayEnd } }).distinct('userId'),
+    // Approved leave covering today — not "missing", they're off.
+    LeaveRequest.find({ status: 'approved', startDate: { $lte: dayEnd }, endDate: { $gte: dayStart } }).distinct('userId'),
+  ]);
+  const excused = new Set([...checkedInIds, ...onLeaveIds].map((id) => id.toString()));
 
-  const missing = employees.filter((e) => !checkedInSet.has(e._id.toString()));
+  const missing = employees.filter((e) => !excused.has(e._id.toString()));
   if (missing.length === 0) return;
 
   const adminIds = await getAdminIds();

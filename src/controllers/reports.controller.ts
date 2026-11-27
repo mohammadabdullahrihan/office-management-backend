@@ -7,6 +7,9 @@ import { Visit, IVisit } from '../models/Visit';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
+import { teamMemberIds } from '../utils/scope';
+import { addBusinessDays, getBusinessCalendar, inZone, parseRangeParam } from '../utils/businessTime';
+import { TZDate } from '@date-fns/tz';
 
 export type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
@@ -17,12 +20,20 @@ interface ReportMetrics {
   hoursLogged: number;
 }
 
-function resolveDateRange(period: ReportPeriod, from?: string, to?: string): { start: Date; end: Date } {
+/**
+ * Explicit `from`/`to` (YYYY-MM-DD = whole business days, inclusive) win;
+ * otherwise the period's default window ending now. All calendar math runs
+ * in the business timezone via TZDate (a Date whose setters are zone-aware).
+ */
+function resolveDateRange(period: ReportPeriod, tz: string, from?: string, to?: string): { start: Date; end: Date } {
   if (from && to) {
-    return { start: new Date(from), end: new Date(to) };
+    const start = parseRangeParam(from, tz, 'start');
+    const end = parseRangeParam(to, tz, 'end');
+    if (!start || !end) throw ApiError.badRequest('Invalid "from" or "to" date');
+    return { start, end };
   }
   const end = new Date();
-  const start = new Date();
+  const start = inZone(end, tz);
   switch (period) {
     case 'daily':
       start.setHours(0, 0, 0, 0);
@@ -39,7 +50,20 @@ function resolveDateRange(period: ReportPeriod, from?: string, to?: string): { s
     default:
       start.setDate(start.getDate() - 7);
   }
-  return { start, end };
+  return { start: new Date(start.getTime()), end };
+}
+
+/** Scorecard window: explicit from/to, else the last SCORECARD_DEFAULT_DAYS days. */
+async function resolveScorecardRange(from?: string, to?: string): Promise<{ start: Date; end: Date }> {
+  const { timezone } = await getBusinessCalendar();
+  if (from && to) {
+    const start = parseRangeParam(from, timezone, 'start');
+    const end = parseRangeParam(to, timezone, 'end');
+    if (!start || !end) throw ApiError.badRequest('Invalid "from" or "to" date');
+    return { start, end };
+  }
+  const end = new Date();
+  return { start: addBusinessDays(end, -SCORECARD_DEFAULT_DAYS, timezone), end };
 }
 
 /**
@@ -84,20 +108,21 @@ async function computeMetrics(
 }
 
 /** Splits [start, end) into sub-ranges to render as report table rows. */
-function buildBuckets(period: ReportPeriod, start: Date, end: Date): { label: string; start: Date; end: Date }[] {
+function buildBuckets(period: ReportPeriod, start: Date, end: Date, tz: string): { label: string; start: Date; end: Date }[] {
+  const fmt = (d: Date, options: Intl.DateTimeFormatOptions) => d.toLocaleDateString('en-US', { ...options, timeZone: tz });
   const buckets: { label: string; start: Date; end: Date }[] = [];
 
   if (period === 'daily') {
-    buckets.push({ label: start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), start, end });
+    buckets.push({ label: fmt(start, { month: 'short', day: 'numeric' }), start, end });
     return buckets;
   }
 
   if (period === 'weekly') {
-    const cursor = new Date(start);
+    const cursor = inZone(start, tz);
     while (cursor < end) {
-      const dayStart = new Date(cursor);
-      const dayEnd = new Date(Math.min(new Date(cursor).setHours(23, 59, 59, 999), end.getTime()));
-      buckets.push({ label: dayStart.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }), start: dayStart, end: dayEnd });
+      const dayStart = new Date(cursor.getTime());
+      const dayEnd = new Date(Math.min(inZone(cursor, tz).setHours(23, 59, 59, 999), end.getTime()));
+      buckets.push({ label: fmt(dayStart, { weekday: 'short', month: 'short', day: 'numeric' }), start: dayStart, end: dayEnd });
       cursor.setDate(cursor.getDate() + 1);
       cursor.setHours(0, 0, 0, 0);
     }
@@ -105,11 +130,11 @@ function buildBuckets(period: ReportPeriod, start: Date, end: Date): { label: st
   }
 
   if (period === 'monthly') {
-    const cursor = new Date(start);
+    const cursor = inZone(start, tz);
     let weekIndex = 1;
     while (cursor < end) {
-      const weekStart = new Date(cursor);
-      const weekEnd = new Date(Math.min(new Date(cursor).setDate(cursor.getDate() + 6), end.getTime()));
+      const weekStart = new Date(cursor.getTime());
+      const weekEnd = new Date(Math.min(inZone(cursor, tz).setDate(cursor.getDate() + 6), end.getTime()));
       buckets.push({ label: `Week ${weekIndex}`, start: weekStart, end: weekEnd });
       cursor.setDate(cursor.getDate() + 7);
       weekIndex += 1;
@@ -118,12 +143,13 @@ function buildBuckets(period: ReportPeriod, start: Date, end: Date): { label: st
   }
 
   // yearly -> one bucket per calendar month
-  const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
+  const zonedStart = inZone(start, tz);
+  const cursor = new TZDate(zonedStart.getFullYear(), zonedStart.getMonth(), 1, tz);
   while (cursor < end) {
     const monthStart = new Date(Math.max(cursor.getTime(), start.getTime()));
-    const monthEndRaw = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0, 23, 59, 59, 999);
+    const monthEndRaw = new TZDate(cursor.getFullYear(), cursor.getMonth() + 1, 0, 23, 59, 59, 999, tz);
     const monthEnd = new Date(Math.min(monthEndRaw.getTime(), end.getTime()));
-    buckets.push({ label: monthStart.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }), start: monthStart, end: monthEnd });
+    buckets.push({ label: fmt(monthStart, { month: 'short', year: '2-digit' }), start: monthStart, end: monthEnd });
     cursor.setMonth(cursor.getMonth() + 1);
   }
   return buckets;
@@ -142,18 +168,20 @@ export function buildReportHandler(period: ReportPeriod) {
       userId?: string;
     };
 
-    const { start, end } = resolveDateRange(period, from, to);
+    const { timezone } = await getBusinessCalendar();
+    const { start, end } = resolveDateRange(period, timezone, from, to);
 
     let userIds: string[] | undefined;
     const effectiveTeamId = req.user!.role === 'moderator' ? req.user!.teamId : teamId;
-    if (effectiveTeamId) {
-      userIds = (await User.find({ teamId: effectiveTeamId }).distinct('_id')).map((id: Types.ObjectId) => String(id));
+    if (req.user!.role === 'moderator' || effectiveTeamId) {
+      // teamMemberIds(null) is [] — a moderator with no team sees no data, not everyone's.
+      userIds = (await teamMemberIds(effectiveTeamId)).map((id: Types.ObjectId) => String(id));
     }
     if (userId) {
       userIds = userIds ? userIds.filter((id) => id === userId) : [userId];
     }
 
-    const buckets = buildBuckets(period, start, end);
+    const buckets = buildBuckets(period, start, end, timezone);
     const [summary, rows] = await Promise.all([
       computeMetrics(start, end, userIds),
       Promise.all(
@@ -217,23 +245,17 @@ export interface ScorecardRow {
 export const getScorecards = asyncHandler(async (req: Request, res: Response) => {
   const { from, to, teamId } = req.query as { from?: string; to?: string; teamId?: string };
 
-  let start: Date;
-  let end: Date;
-  if (from && to) {
-    start = new Date(from);
-    end = new Date(to);
-  } else {
-    end = new Date();
-    start = new Date();
-    start.setDate(start.getDate() - SCORECARD_DEFAULT_DAYS);
-  }
+  const { start, end } = await resolveScorecardRange(from, to);
 
   const effectiveTeamId = req.user!.role === 'moderator' ? req.user!.teamId : teamId;
 
   const userFilter: FilterQuery<IUser> = { role: 'employee', status: 'active' };
   if (effectiveTeamId) userFilter.teamId = effectiveTeamId;
 
-  const employees = await User.find(userFilter).select('_id name avatarUrl').lean();
+  const employees =
+    req.user!.role === 'moderator' && !effectiveTeamId
+      ? []
+      : await User.find(userFilter).select('_id name avatarUrl').lean();
 
   const scorecards: ScorecardRow[] = await Promise.all(
     employees.map((emp) => computeScorecardRow(String(emp._id), emp.name as string, (emp.avatarUrl as string) || null, start, end))
@@ -288,16 +310,7 @@ async function computeScorecardRow(
 export const getMyScorecard = asyncHandler(async (req: Request, res: Response) => {
   const { from, to } = req.query as { from?: string; to?: string };
 
-  let start: Date;
-  let end: Date;
-  if (from && to) {
-    start = new Date(from);
-    end = new Date(to);
-  } else {
-    end = new Date();
-    start = new Date();
-    start.setDate(start.getDate() - SCORECARD_DEFAULT_DAYS);
-  }
+  const { start, end } = await resolveScorecardRange(from, to);
 
   const me = await User.findById(req.user!.id).select('name avatarUrl').lean();
   if (!me) throw ApiError.notFound('User not found');
@@ -325,16 +338,7 @@ export const getUserScorecard = asyncHandler(async (req: Request, res: Response)
     throw ApiError.forbidden('You can only view scorecards for your own team');
   }
 
-  let start: Date;
-  let end: Date;
-  if (from && to) {
-    start = new Date(from);
-    end = new Date(to);
-  } else {
-    end = new Date();
-    start = new Date();
-    start.setDate(start.getDate() - SCORECARD_DEFAULT_DAYS);
-  }
+  const { start, end } = await resolveScorecardRange(from, to);
 
   const scorecard = await computeScorecardRow(
     targetUserId,

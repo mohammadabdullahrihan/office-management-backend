@@ -27,5 +27,6 @@ const leaveRequestSchema = new Schema<ILeaveRequest>(
 );
 
 leaveRequestSchema.index({ userId: 1, status: 1 });
+leaveRequestSchema.index({ status: 1, createdAt: -1 }); // pending approvals list / dashboard count
 
 export const LeaveRequest = model<ILeaveRequest>('LeaveRequest', leaveRequestSchema);

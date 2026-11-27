@@ -2,6 +2,16 @@ import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { FilterQuery, Types } from 'mongoose';
 import { User, IUser } from '../models/User';
+import { Team } from '../models/Team';
+import { Task } from '../models/Task';
+import { Attendance } from '../models/Attendance';
+import { Visit } from '../models/Visit';
+import { TaskComment } from '../models/TaskComment';
+import { LeaveRequest } from '../models/LeaveRequest';
+import { Notification } from '../models/Notification';
+import { ReminderLog } from '../models/ReminderLog';
+import { PushSubscription } from '../models/PushSubscription';
+import { WebAuthnCredential } from '../models/WebAuthnCredential';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
@@ -21,13 +31,20 @@ export const listUsers = asyncHandler(async (req: Request, res: Response) => {
   const { page, limit, skip } = getPagination(req);
   const filter: FilterQuery<IUser> = {};
 
-  if (req.user!.role === 'moderator') {
-    filter.teamId = req.user!.teamId;
-  }
-
   if (req.query.role) filter.role = req.query.role;
-  if (req.query.teamId) filter.teamId = req.query.teamId;
   if (req.query.status) filter.status = req.query.status;
+
+  if (req.user!.role === 'moderator') {
+    // Applied last and never overridable by ?teamId= — a moderator only
+    // ever sees their own team (none at all if they have no team).
+    if (!req.user!.teamId) {
+      sendPaginated(res, { items: [], page, limit, total: 0, totalPages: 1 });
+      return;
+    }
+    filter.teamId = req.user!.teamId;
+  } else if (req.query.teamId) {
+    filter.teamId = req.query.teamId;
+  }
 
   const [items, total] = await Promise.all([
     User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('teamId', 'name'),
@@ -45,7 +62,11 @@ export const getUser = asyncHandler(async (req: Request, res: Response) => {
   // teamId is populated above (so the API can return the team's name, not just
   // its raw ObjectId) — extract the id from either shape before comparing.
   const userTeamId = (user.teamId as unknown as { _id?: Types.ObjectId })?._id ?? user.teamId;
-  if (req.user!.role === 'moderator' && String(userTeamId) !== String(req.user!.teamId)) {
+  if (
+    req.user!.role === 'moderator' &&
+    String(user._id) !== req.user!.id &&
+    (!req.user!.teamId || String(userTeamId) !== String(req.user!.teamId))
+  ) {
     throw ApiError.forbidden('You can only view users in your own team');
   }
 
@@ -93,12 +114,16 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   if (!user) throw ApiError.notFound('User not found');
 
   const isSelf = req.user!.id === String(user._id);
-  const isPrivileged = req.user!.role === 'admin' || req.user!.role === 'moderator';
+  const isAdmin = req.user!.role === 'admin';
+  const isModerator = req.user!.role === 'moderator';
 
-  if (!isSelf && !isPrivileged) {
+  if (!isSelf && !isAdmin && !isModerator) {
     throw ApiError.forbidden('You do not have permission to update this user');
   }
-  if (isSelf && !isPrivileged) {
+  // Any non-admin editing themselves — employees *and* moderators — may only
+  // touch profile fields; a moderator must not be able to move themselves to
+  // another team or reactivate/rename their own account.
+  if (isSelf && !isAdmin) {
     const restrictedFields = (['email', 'role', 'status', 'teamId', 'password'] as const).filter(
       (field) => body[field] !== undefined
     );
@@ -106,9 +131,24 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
       throw ApiError.forbidden('You can only update your name, phone and photo');
     }
   }
-  if (isPrivileged && !isSelf && req.user!.role === 'moderator' && String(user.teamId) !== String(req.user!.teamId)) {
-    throw ApiError.forbidden('You can only update users in your own team');
+  if (isModerator && !isSelf) {
+    if (!req.user!.teamId || String(user.teamId) !== String(req.user!.teamId)) {
+      throw ApiError.forbidden('You can only update users in your own team');
+    }
+    if (user.role !== 'employee') {
+      throw ApiError.forbidden('Moderators can only update employees');
+    }
+    if (body.teamId && String(body.teamId) !== String(req.user!.teamId)) {
+      throw ApiError.forbidden('You can only move a member out of your team, not into another team');
+    }
   }
+
+  // Changes that must end the user's existing sessions (see P1-1 / tokenVersion).
+  const revokesSessions =
+    Boolean(body.password) ||
+    (body.role !== undefined && isAdmin && body.role !== user.role) ||
+    (body.status === 'inactive' && user.status !== 'inactive') ||
+    (body.teamId !== undefined && String(body.teamId || null) !== String(user.teamId || null));
 
   if (body.email && body.email.toLowerCase().trim() !== user.email) {
     const existing = await User.findOne({ email: body.email.toLowerCase().trim() });
@@ -124,6 +164,7 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   // Only admin may change role (isPrivileged-only fields are also blocked above for a self-update).
   if (body.role !== undefined && req.user!.role === 'admin') user.role = body.role;
   if (body.password) user.passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
+  if (revokesSessions) user.tokenVersion = (user.tokenVersion ?? 0) + 1;
 
   await user.save();
 
@@ -225,14 +266,46 @@ export const bulkImportUsers = asyncHandler(async (req: Request, res: Response) 
   sendSuccess(res, { created, failed }, 'Bulk import processed');
 });
 
-/** DELETE /api/users/:id — admin only. */
+/**
+ * DELETE /api/users/:id — admin only. Hard delete is reserved for accounts
+ * with no work history (e.g. a mistyped import row). Anyone who has tasks,
+ * attendance, visits, comments or leave on record must be deactivated
+ * instead — deleting them would leave dangling references in all of those
+ * collections and silently rewrite past reports.
+ */
 export const deleteUser = asyncHandler(async (req: Request, res: Response) => {
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('User not found');
 
+  if (String(user._id) === req.user!.id) {
+    throw ApiError.badRequest('You cannot delete your own account');
+  }
+  if (user.role === 'admin' && user.status === 'active') {
+    const otherAdmins = await User.countDocuments({ role: 'admin', status: 'active', _id: { $ne: user._id } });
+    if (otherAdmins === 0) throw ApiError.badRequest('You cannot delete the last active admin');
+  }
+
+  const hasHistory = await Promise.all([
+    Task.exists({ $or: [{ assignedTo: user._id }, { createdBy: user._id }] }),
+    Attendance.exists({ userId: user._id }),
+    Visit.exists({ userId: user._id }),
+    TaskComment.exists({ userId: user._id }),
+    LeaveRequest.exists({ $or: [{ userId: user._id }, { reviewedBy: user._id }] }),
+  ]).then((results) => results.some(Boolean));
+  if (hasHistory) {
+    throw ApiError.conflict('This user has work history. Deactivate the account instead of deleting it.');
+  }
+
+  await Promise.all([
+    Team.updateMany({ moderatorId: user._id }, { $set: { moderatorId: null } }),
+    PushSubscription.deleteMany({ userId: user._id }),
+    WebAuthnCredential.deleteMany({ userId: user._id }),
+    Notification.deleteMany({ userId: user._id }),
+    ReminderLog.deleteMany({ userId: user._id }),
+  ]);
   await user.deleteOne();
 
-  await logActivity(req.user!.id, 'user.delete', `User:${req.params.id}`);
+  await logActivity(req.user!.id, 'user.delete', `User:${req.params.id}`, { email: user.email });
 
   sendSuccess(res, {}, 'User deleted successfully');
 });

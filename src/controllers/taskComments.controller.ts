@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
+import { Types } from 'mongoose';
 import { TaskComment } from '../models/TaskComment';
-import { Task } from '../models/Task';
+import { Task, ITask } from '../models/Task';
+import { User } from '../models/User';
 import { Notification } from '../models/Notification';
 import { sendPushToUser } from '../services/push';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -8,14 +10,36 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { assertTaskAccess } from './tasks.controller';
+import { assertTaskAccess } from '../utils/scope';
 import { CreateCommentInput } from '../validators/task.validators';
+
+/**
+ * Keeps only mentions of active users who can actually open this task
+ * (admins, assignees, the creator, moderators of an assignee's team), minus
+ * the author. Anyone else would get a notification for a task they can't see.
+ */
+async function mentionableUserIds(task: ITask, requested: string[], authorId: string): Promise<string[]> {
+  const ids = Array.from(new Set(requested.map(String))).filter((id) => id !== authorId && Types.ObjectId.isValid(id));
+  if (ids.length === 0) return [];
+  const assigneeIds = task.assignedTo.map(String);
+  const assigneeTeamIds = await User.find({ _id: { $in: assigneeIds }, teamId: { $ne: null } }).distinct('teamId');
+  const allowed = await User.find({
+    _id: { $in: ids },
+    status: 'active',
+    $or: [
+      { role: 'admin' },
+      { _id: { $in: [...assigneeIds, String(task.createdBy)] } },
+      { role: 'moderator', teamId: { $in: assigneeTeamIds } },
+    ],
+  }).distinct('_id');
+  return allowed.map(String);
+}
 
 /** GET /api/tasks/:id/comments */
 export const listComments = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
   const { page, limit, skip } = getPagination(req);
   const filter = { taskId: req.params.id };
@@ -32,9 +56,10 @@ export const listComments = asyncHandler(async (req: Request, res: Response) => 
 export const createComment = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
-  assertTaskAccess(task, req);
+  await assertTaskAccess(task, req);
 
-  const { text, mentions } = req.body as CreateCommentInput;
+  const { text, mentions: requestedMentions } = req.body as CreateCommentInput;
+  const mentions = await mentionableUserIds(task, requestedMentions, req.user!.id);
 
   const comment = await TaskComment.create({
     taskId: task._id,

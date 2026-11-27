@@ -9,6 +9,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
+import { myTeamMemberIds } from '../utils/scope';
 import { CreateLeaveRequestInput, ReviewLeaveRequestInput } from '../validators/attendance.validators';
 
 /** POST /api/leave-requests — any authenticated user requests leave for themselves. */
@@ -17,6 +18,17 @@ export const createLeaveRequest = asyncHandler(async (req: Request, res: Respons
 
   if (endDate < startDate) {
     throw ApiError.badRequest('endDate cannot be before startDate');
+  }
+
+  // Inclusive overlap with any of this user's pending or approved leave.
+  const overlapping = await LeaveRequest.exists({
+    userId: req.user!.id,
+    status: { $in: ['pending', 'approved'] },
+    startDate: { $lte: endDate },
+    endDate: { $gte: startDate },
+  });
+  if (overlapping) {
+    throw ApiError.conflict('These dates overlap an existing pending or approved leave request');
   }
 
   const leaveRequest = await LeaveRequest.create({
@@ -45,8 +57,7 @@ export const listLeaveRequests = asyncHandler(async (req: Request, res: Response
   if (req.user!.role === 'employee') {
     filter.userId = req.user!.id;
   } else if (req.user!.role === 'moderator') {
-    const teamUserIds = await User.find({ teamId: req.user!.teamId }).distinct('_id');
-    filter.userId = { $in: teamUserIds };
+    filter.userId = { $in: await myTeamMemberIds(req) };
   } else if (req.query.userId) {
     filter.userId = req.query.userId;
   }
@@ -68,11 +79,17 @@ export const reviewLeaveRequest = asyncHandler(async (req: Request, res: Respons
   const leaveRequest = await LeaveRequest.findById(req.params.id);
   if (!leaveRequest) throw ApiError.notFound('Leave request not found');
 
+  if (String(leaveRequest.userId) === req.user!.id) {
+    throw ApiError.forbidden('You cannot review your own leave request');
+  }
   if (req.user!.role === 'moderator') {
     const requester = await User.findById(leaveRequest.userId);
-    if (!requester || String(requester.teamId) !== String(req.user!.teamId)) {
+    if (!requester || !req.user!.teamId || String(requester.teamId) !== String(req.user!.teamId)) {
       throw ApiError.forbidden('You can only review leave requests from your own team');
     }
+  }
+  if (leaveRequest.status !== 'pending') {
+    throw ApiError.conflict(`This request has already been ${leaveRequest.status}`);
   }
 
   leaveRequest.status = status;
@@ -102,4 +119,25 @@ export const reviewLeaveRequest = asyncHandler(async (req: Request, res: Respons
   await leaveRequest.populate('userId', 'name avatarUrl');
 
   sendSuccess(res, { leaveRequest }, `Leave request ${status}`);
+});
+
+/**
+ * DELETE /api/leave-requests/:id — the requester withdraws their own
+ * request while it's still pending. Reviewed requests are part of the
+ * record and can't be removed.
+ */
+export const cancelLeaveRequest = asyncHandler(async (req: Request, res: Response) => {
+  const leaveRequest = await LeaveRequest.findById(req.params.id);
+  if (!leaveRequest) throw ApiError.notFound('Leave request not found');
+  if (String(leaveRequest.userId) !== req.user!.id) {
+    throw ApiError.forbidden('You can only cancel your own leave requests');
+  }
+  if (leaveRequest.status !== 'pending') {
+    throw ApiError.conflict(`This request has already been ${leaveRequest.status} and can no longer be cancelled`);
+  }
+
+  await leaveRequest.deleteOne();
+  await logActivity(req.user!.id, 'leave.cancel', `LeaveRequest:${leaveRequest._id}`);
+
+  sendSuccess(res, {}, 'Leave request cancelled');
 });

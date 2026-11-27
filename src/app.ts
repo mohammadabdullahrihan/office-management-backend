@@ -8,6 +8,7 @@ import { connectDB, isDbConnected } from './config/db';
 import apiRoutes from './routes';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { apiLimiter } from './middleware/rateLimit';
+import { sanitizeQuery } from './middleware/sanitizeQuery';
 import { renderStatusPage } from './views/statusPage';
 
 export function createApp(): Application {
@@ -78,7 +79,7 @@ export function createApp(): Application {
     });
   });
 
-  app.use('/api', apiLimiter, apiRoutes);
+  app.use('/api', sanitizeQuery, apiLimiter, apiRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -32,6 +32,12 @@ export interface IAttendance extends Document {
    * 15-minute tick never re-notifies for the same record.
    */
   notifiedLate: boolean;
+  /**
+   * true from check-in until check-out. Backs the unique partial index
+   * below, which makes "one open check-in per user" a database guarantee —
+   * two simultaneous check-in requests can't both succeed.
+   */
+  isOpen: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,10 +61,22 @@ const attendanceSchema = new Schema<IAttendance>(
     selfieUrl: { type: String },
     status: { type: String, enum: ['present', 'late', 'early_checkout'], default: 'present' },
     notifiedLate: { type: Boolean, default: false },
+    isOpen: { type: Boolean, default: true },
   },
   { timestamps: true }
 );
 
+// A *new* record is open exactly when it has no check-out. Without this a
+// record created already checked-out (seed data, imports) would take the
+// default `isOpen: true` and collide with the one-open-per-user unique index.
+// Existing documents are untouched — check-out sets `isOpen = false` explicitly.
+attendanceSchema.pre('validate', function setIsOpenOnCreate() {
+  if (this.isNew) this.isOpen = this.checkOut == null;
+});
+
 attendanceSchema.index({ userId: 1, checkIn: -1 });
+attendanceSchema.index({ userId: 1 }, { unique: true, partialFilterExpression: { isOpen: true }, name: 'one_open_checkin_per_user' });
+attendanceSchema.index({ type: 1, checkIn: -1 }); // live map
+attendanceSchema.index({ status: 1, notifiedLate: 1 }); // late check-in reminder scan
 
 export const Attendance = model<IAttendance>('Attendance', attendanceSchema);

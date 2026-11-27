@@ -189,18 +189,21 @@ describe('task comments — happy path', () => {
     const { accessToken: adminToken } = await createUser({ role: 'admin' });
     const { user: emp, accessToken: empToken } = await createUser({ role: 'employee' });
     const { user: mentioned } = await createUser({ role: 'employee' });
-    const created = await createTaskAs(adminToken, { assignedTo: [emp._id.toString()] });
+    const { user: outsider } = await createUser({ role: 'employee' });
+    const created = await createTaskAs(adminToken, { assignedTo: [emp._id.toString(), mentioned._id.toString()] });
     const taskId = created.body.data.task._id;
 
     const post = await request(app)
       .post(`/api/tasks/${taskId}/comments`)
       .set(...authHeader(empToken))
-      .send({ text: 'cc @teammate', mentions: [mentioned._id.toString()] });
+      .send({ text: 'cc @teammate', mentions: [mentioned._id.toString(), outsider._id.toString()] });
     expect(post.status).toBe(201);
 
     const { Notification } = await import('../src/models/Notification');
     const mentionNotifs = await Notification.find({ userId: mentioned._id, type: 'comment_mention' });
     expect(mentionNotifs).toHaveLength(1);
+    // Not on the task, can't open it — so the mention is dropped, no notification.
+    expect(await Notification.countDocuments({ userId: outsider._id, type: 'comment_mention' })).toBe(0);
 
     const list = await request(app).get(`/api/tasks/${taskId}/comments`).set(...authHeader(empToken));
     expect(list.body.data).toHaveLength(1);
