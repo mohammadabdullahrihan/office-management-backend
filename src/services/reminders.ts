@@ -329,6 +329,8 @@ export async function checkRecurringTasks(now: Date = new Date()): Promise<void>
 
   if (templates.length === 0) return;
 
+  const { timezone } = await getBusinessCalendar();
+
   for (const template of templates) {
     const recurrence = template.recurrence;
     if (!recurrence) continue; // type-narrowing only; the query above already guarantees this
@@ -362,7 +364,7 @@ export async function checkRecurringTasks(now: Date = new Date()): Promise<void>
 
     template.recurrence = {
       ...recurrence,
-      nextRunAt: advanceRecurrence(recurrence.nextRunAt, recurrence.frequency, recurrence.interval),
+      nextRunAt: advanceRecurrence(recurrence.nextRunAt, recurrence.frequency, recurrence.interval, timezone),
     };
     // eslint-disable-next-line no-await-in-loop
     await template.save();

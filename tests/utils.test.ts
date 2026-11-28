@@ -9,6 +9,7 @@ import {
   wallClockOnDate,
 } from '../src/utils/businessTime';
 import { describeAction, describeTarget } from '../src/utils/activityLabels';
+import { advanceRecurrence } from '../src/utils/recurrence';
 
 describe('utils/geo — distanceMeters', () => {
   it('returns ~0 for identical points', () => {
@@ -130,5 +131,31 @@ describe('utils/activityLabels', () => {
     expect(describeTarget('TaskTemplate:507f1f77bcf86cd799439011')).toBe('a task template');
     expect(describeTarget('AttendanceCorrectionRequest:507f1f77bcf86cd799439011')).toBe('an attendance correction request');
     expect(describeTarget('ExpenseClaim:507f1f77bcf86cd799439011')).toBe('an expense claim');
+  });
+});
+
+describe('utils/recurrence — counted in the business timezone, not the host zone', () => {
+  const originalTz = process.env.TZ;
+  afterEach(() => {
+    process.env.TZ = originalTz;
+  });
+
+  it('daily advance is exactly +24h in Asia/Dhaka even when the host zone changes DST that day', () => {
+    process.env.TZ = 'America/Los_Angeles'; // DST starts 2026-03-08 here
+    const next = advanceRecurrence(new Date('2026-03-07T12:00:00Z'), 'daily', 1, 'Asia/Dhaka');
+    expect(next.toISOString()).toBe('2026-03-08T12:00:00.000Z');
+  });
+
+  it('weekly advance keeps the Dhaka wall-clock time', () => {
+    process.env.TZ = 'UTC';
+    const next = advanceRecurrence(new Date('2026-03-07T20:00:00Z'), 'weekly', 2, 'Asia/Dhaka');
+    expect(next.toISOString()).toBe('2026-03-21T20:00:00.000Z');
+  });
+
+  it('monthly advance uses the Dhaka calendar date (01:00 on 1 Feb in Dhaka is still 31 Jan in UTC)', () => {
+    process.env.TZ = 'UTC';
+    // 2026-01-31T19:00Z = 2026-02-01 01:00 in Dhaka -> +1 month = 2026-03-01 01:00 Dhaka.
+    const next = advanceRecurrence(new Date('2026-01-31T19:00:00Z'), 'monthly', 1, 'Asia/Dhaka');
+    expect(next.toISOString()).toBe('2026-02-28T19:00:00.000Z');
   });
 });

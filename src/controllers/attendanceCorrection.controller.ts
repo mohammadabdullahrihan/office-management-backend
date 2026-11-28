@@ -9,6 +9,7 @@ import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
 import { notifyUsers } from '../utils/notify';
+import { getBusinessCalendar, parseRangeParam } from '../utils/businessTime';
 import {
   CreateAttendanceCorrectionInput,
   ReviewAttendanceCorrectionInput,
@@ -83,8 +84,9 @@ export const reviewCorrectionRequest = asyncHandler(async (req: Request, res: Re
   }
 
   if (status === 'approved') {
-    const dayStart = new Date(`${correction.date}T00:00:00`);
-    const dayEnd = new Date(`${correction.date}T23:59:59.999`);
+    const { timezone } = await getBusinessCalendar();
+    const dayStart = parseRangeParam(correction.date, timezone, 'start')!;
+    const dayEnd = parseRangeParam(correction.date, timezone, 'end')!;
     let attendance = await Attendance.findOne({
       userId: correction.userId,
       checkIn: { $gte: dayStart, $lte: dayEnd },

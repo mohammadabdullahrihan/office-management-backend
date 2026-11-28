@@ -1,5 +1,7 @@
 import { LeaveRequest, LeaveType } from '../models/LeaveRequest';
 import { Settings, ILeavePolicy } from '../models/Settings';
+import { TZDate } from '@date-fns/tz';
+import { DEFAULT_TIMEZONE, inZone, isWeekend } from './businessTime';
 
 // Mirrors Settings.ts's own schema defaults — used only if the Settings
 // singleton hasn't been created yet, same fallback convention as
@@ -10,22 +12,15 @@ const DEFAULT_LEAVE_POLICY: ILeavePolicy = { casual: 10, sick: 10, earned: 15 };
 // has no allocation/balance entry — it's not meant to be limited.
 const ALLOCATED_TYPES: Array<Exclude<LeaveType, 'unpaid'>> = ['casual', 'sick', 'earned'];
 
-/** Bangladesh work-week convention used throughout this codebase (weekend is
- * Friday + Saturday) — see services/reminders.ts's own `isWeekend`. */
-function isWeekend(date: Date): boolean {
-  const day = date.getDay();
-  return day === 5 || day === 6;
-}
-
-/** Inclusive count of non-weekend calendar days between `start` and `end`. */
-function businessDaysBetween(start: Date, end: Date): number {
+/** Sun–Thu count; Fri + Sat are the weekend (utils/businessTime.ts). Days are business-timezone calendar days. */
+function businessDaysBetween(start: Date, end: Date, tz: string): number {
   let count = 0;
-  const cursor = new Date(start);
+  const cursor = inZone(start, tz);
   cursor.setHours(0, 0, 0, 0);
-  const last = new Date(end);
+  const last = inZone(end, tz);
   last.setHours(0, 0, 0, 0);
-  while (cursor <= last) {
-    if (!isWeekend(cursor)) count += 1;
+  while (cursor.getTime() <= last.getTime()) {
+    if (!isWeekend(new Date(cursor.getTime()), tz)) count += 1;
     cursor.setDate(cursor.getDate() + 1);
   }
   return count;
@@ -47,25 +42,28 @@ export interface LeaveBalanceEntry {
  */
 export async function computeLeaveBalance(
   userId: string,
-  year: number = new Date().getFullYear()
+  year?: number
 ): Promise<LeaveBalanceEntry[]> {
   const settings = await Settings.findOne().lean();
   const policy = settings?.leavePolicy ?? DEFAULT_LEAVE_POLICY;
+  const tz = settings?.timezone || DEFAULT_TIMEZONE;
 
-  const yearStart = new Date(year, 0, 1);
-  const yearEnd = new Date(year, 11, 31, 23, 59, 59, 999);
+  // The year boundaries are the business zone's, not the server's.
+  const ref = year === undefined ? inZone(new Date(), tz) : new TZDate(year, 5, 15, 12, 0, 0, tz);
+  const yearStart = new TZDate(ref.getFullYear(), 0, 1, 0, 0, 0, 0, tz);
+  const yearEnd = new TZDate(ref.getFullYear(), 11, 31, 23, 59, 59, 999, tz);
 
   const approved = await LeaveRequest.find({
     userId,
     status: 'approved',
-    startDate: { $gte: yearStart, $lte: yearEnd },
+    startDate: { $gte: new Date(yearStart.getTime()), $lte: new Date(yearEnd.getTime()) },
   }).lean();
 
   const usedByType: Record<string, number> = { casual: 0, sick: 0, earned: 0 };
   for (const lr of approved) {
     const type = lr.type ?? 'casual';
     if (type === 'unpaid') continue;
-    usedByType[type] = (usedByType[type] ?? 0) + businessDaysBetween(lr.startDate, lr.endDate);
+    usedByType[type] = (usedByType[type] ?? 0) + businessDaysBetween(lr.startDate, lr.endDate, tz);
   }
 
   return ALLOCATED_TYPES.map((type) => {

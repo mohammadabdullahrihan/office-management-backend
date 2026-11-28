@@ -131,6 +131,25 @@ describe('GET /api/leave-requests/balance/:target', () => {
     expect(casual.remaining).toBe(7);
   });
 
+  it('counts days in the business timezone: 02:00 on a Dhaka Friday is a weekend day even though it is still Thursday in UTC', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/leave-requests')
+      .set(...authHeader(empToken))
+      // 2026-03-05T20:00Z = Fri 2026-03-06 02:00 in Asia/Dhaka (Fri + Sat are the weekend).
+      .send({ startDate: '2026-03-05T20:00:00Z', endDate: '2026-03-05T20:00:00Z', reason: 'Long weekend' });
+    expect(created.status).toBe(201);
+    await request(app)
+      .patch(`/api/leave-requests/${created.body.data.leaveRequest._id}`)
+      .set(...authHeader(adminToken))
+      .send({ status: 'approved' });
+
+    const res = await request(app).get('/api/leave-requests/balance/me').set(...authHeader(empToken));
+    const casual = res.body.data.balance.find((b: { type: string }) => b.type === 'casual');
+    expect(casual.used).toBe(0);
+  });
+
   it('a pending (not yet approved) request does not count against the balance', async () => {
     const { accessToken: empToken } = await createUser({ role: 'employee' });
     await request(app)

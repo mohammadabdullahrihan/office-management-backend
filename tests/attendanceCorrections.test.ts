@@ -93,6 +93,32 @@ describe('PATCH /api/attendance-corrections/:id', () => {
     expect(records[0].checkIn.toISOString()).toBe(new Date('2026-03-10T09:00:00').toISOString());
   });
 
+  it('finds the existing record by the Dhaka business day, not the host zone day', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    // 2026-03-09T19:00Z = 2026-03-10 01:00 in Asia/Dhaka: it belongs to the 10th there.
+    await Attendance.create({
+      userId: employee._id,
+      type: 'office',
+      checkIn: new Date('2026-03-09T19:00:00Z'),
+      status: 'present',
+    });
+
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(empToken))
+      .send({ date: '2026-03-10', requestedCheckOut: '2026-03-10T10:00:00Z', reason: 'Forgot to check out' });
+    const res = await request(app)
+      .patch(`/api/attendance-corrections/${created.body.data.correctionRequest._id}`)
+      .set(...authHeader(adminToken))
+      .send({ status: 'approved' });
+
+    expect(res.status).toBe(200);
+    const records = await Attendance.find({ userId: employee._id });
+    expect(records).toHaveLength(1);
+    expect(records[0].checkOut?.toISOString()).toBe('2026-03-10T10:00:00.000Z');
+  });
+
   it('rejects approval when there is no existing record and no requestedCheckIn', async () => {
     const { accessToken: adminToken } = await createUser({ role: 'admin' });
     const { accessToken: empToken } = await createUser({ role: 'employee' });

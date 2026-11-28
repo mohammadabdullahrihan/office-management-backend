@@ -11,6 +11,7 @@ import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
 import { notifyUsers } from '../utils/notify';
 import { advanceRecurrence } from '../utils/recurrence';
+import { getBusinessCalendar } from '../utils/businessTime';
 import { CreateTaskInput, UpdateTaskInput } from '../validators/task.validators';
 import { assertAssignable, assertTaskAccess, scopeTaskFilter, teamMemberIds } from '../utils/scope';
 
@@ -103,7 +104,7 @@ export const createTask = asyncHandler(async (req: Request, res: Response) => {
     // interval from now" rather than something the client could submit as
     // an arbitrary/stale date.
     recurrence: recurrence
-      ? { ...recurrence, nextRunAt: advanceRecurrence(new Date(), recurrence.frequency, recurrence.interval) }
+      ? { ...recurrence, nextRunAt: advanceRecurrence(new Date(), recurrence.frequency, recurrence.interval, (await getBusinessCalendar()).timezone) }
       : undefined,
   });
 
