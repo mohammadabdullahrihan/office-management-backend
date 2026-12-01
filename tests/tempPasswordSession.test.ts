@@ -108,8 +108,8 @@ describe('a session on a temporary password must change it first', () => {
   });
 });
 
-describe('bulk-imported accounts', () => {
-  it('must change the generated password at first sign-in, but it has no expiry', async () => {
+describe('only a reset holds the session (owner rule 2026-12-02)', () => {
+  it('a bulk-imported account signs in normally with its generated password', async () => {
     const admin = await createUser({ role: 'admin' });
     const imp = await request(app)
       .post('/api/users/bulk-import')
@@ -119,12 +119,13 @@ describe('bulk-imported accounts', () => {
     const { tempPassword } = imp.body.data.created[0];
 
     const stored = await User.findOne({ email: 'hire@fieldwise.test' });
-    expect(stored!.mustChangePassword).toBe(true);
+    expect(stored!.mustChangePassword).toBe(false);
     expect(stored!.tempPasswordExpiresAt).toBeNull();
 
     const login = await loginAs('hire@fieldwise.test', tempPassword);
     expect(login.status).toBe(200);
-    expect((await request(app).get('/api/tasks').set(...authHeader(login.body.data.accessToken))).status).toBe(403);
+    expect(login.body.data.user.mustChangePassword).toBe(false);
+    expect((await request(app).get('/api/tasks').set(...authHeader(login.body.data.accessToken))).status).toBe(200);
   });
 
   it('a user the admin creates with a typed password is not held', async () => {

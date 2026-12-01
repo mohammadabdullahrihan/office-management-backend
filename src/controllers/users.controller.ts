@@ -73,9 +73,26 @@ export const getUser = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, { user }, 'User fetched');
 });
 
-/** POST /api/users — admin only. */
+/**
+ * Why a moderator may not create a user with this role/team, or null when it is fine (P8-1). A moderator adds
+ * employees to their OWN team, nothing else; admin is not restricted.
+ */
+function moderatorCreateProblem(req: Request, role: string, teamId: string | null | undefined): string | null {
+  if (req.user!.role !== 'moderator') return null;
+  if (!req.user!.teamId) return 'You have no team yet, so you cannot add people';
+  if (role !== 'employee') return 'Moderators can only add employees';
+  if (teamId && String(teamId) !== String(req.user!.teamId)) return 'You can only add people to your own team';
+  return null;
+}
+
+/** POST /api/users — admin (any role, any team) or moderator (employees of their own team, P8-1). */
 export const createUser = asyncHandler(async (req: Request, res: Response) => {
-  const { name, email, phone, password, role, teamId, status, avatarUrl } = req.body as CreateUserInput;
+  const { name, email, phone, password, role, teamId: requestedTeamId, status, avatarUrl } = req.body as CreateUserInput;
+
+  const problem = moderatorCreateProblem(req, role, requestedTeamId);
+  if (problem) throw ApiError.forbidden(problem);
+  // A moderator's new employee always joins the moderator's own team, even when the form left it empty.
+  const teamId = req.user!.role === 'moderator' ? req.user!.teamId : requestedTeamId;
 
   // See auth.controller.ts's login() for why this normalization matters —
   // the schema always stores email lowercased, so an un-normalized findOne
@@ -200,7 +217,7 @@ interface BulkImportFailed {
 }
 
 /**
- * POST /api/users/bulk-import — admin only. Body: { users: [{name, email,
+ * POST /api/users/bulk-import — admin; a moderator too, but only employees of their own team (P8-1). Body: { users: [{name, email,
  * phone?, role, teamId?}] }, capped at 200 rows. Each row is validated and
  * created independently — a bad row (invalid shape, duplicate email against
  * an existing user or another row earlier in the same batch) is recorded in
@@ -235,8 +252,16 @@ export const bulkImportUsers = asyncHandler(async (req: Request, res: Response) 
       continue;
     }
 
-    const { name, email, phone, role, teamId } = parsed.data;
+    const { name, email, phone, role, teamId: requestedTeamId } = parsed.data;
     const normalizedEmail = email.toLowerCase();
+
+    // A moderator's rows are held to the same rule as POST /users: this row fails, the rest carry on.
+    const problem = moderatorCreateProblem(req, role, requestedTeamId);
+    if (problem) {
+      failed.push({ row: rowNumber, email, reason: problem });
+      continue;
+    }
+    const teamId = req.user!.role === 'moderator' ? req.user!.teamId : requestedTeamId;
 
     if (emailsInBatch.has(normalizedEmail)) {
       failed.push({ row: rowNumber, email, reason: 'Duplicate email within this import batch' });
@@ -260,8 +285,6 @@ export const bulkImportUsers = asyncHandler(async (req: Request, res: Response) 
         role,
         teamId: teamId || null,
         status: 'active',
-        // The admin hands this password out, so the person must replace it at first sign-in (P7-1).
-        mustChangePassword: true,
       });
 
       await logActivity(req.user!.id, 'user.create', `User:${user._id}`, { email, role, via: 'bulk-import' });

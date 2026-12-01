@@ -39,8 +39,8 @@ describe('POST /api/users', () => {
     expect(res.status).toBe(201);
   });
 
-  it('rejects a non-admin', async () => {
-    const { accessToken } = await createUser({ role: 'moderator' });
+  it('rejects an employee (a moderator may add employees to their own team, see moderatorUsers.test.ts)', async () => {
+    const { accessToken } = await createUser({ role: 'employee' });
     const res = await request(app)
       .post('/api/users')
       .set(...authHeader(accessToken))
@@ -153,8 +153,8 @@ describe('POST /api/users/bulk-import', () => {
     expect(res.status).toBe(400);
   });
 
-  it('rejects a non-admin', async () => {
-    const { accessToken } = await createUser({ role: 'moderator' });
+  it('rejects an employee (a moderator may import employees into their own team, see moderatorUsers.test.ts)', async () => {
+    const { accessToken } = await createUser({ role: 'employee' });
     const res = await request(app)
       .post('/api/users/bulk-import')
       .set(...authHeader(accessToken))
