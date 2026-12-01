@@ -15,6 +15,10 @@ export interface IProperty extends Document {
   // bigger CRM feature, out of scope here); just enough to know who to call.
   contactName?: string;
   contactPhone?: string;
+  /** Set when the row was pushed from another system. Only 'crm' exists today (Princeton CRM). */
+  source?: 'crm' | null;
+  /** The id of the record in the source system. Unique together with `source`. */
+  externalId?: string | null;
   createdBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -30,12 +34,19 @@ const propertySchema = new Schema<IProperty>(
     notes: { type: String, trim: true },
     contactName: { type: String, trim: true },
     contactPhone: { type: String, trim: true },
+    source: { type: String, enum: ['crm'], default: null },
+    externalId: { type: String, trim: true, default: null },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true }
 );
 
 propertySchema.index({ status: 1 });
+// One office row per CRM record; rows created in the office have no externalId and are not constrained.
+propertySchema.index(
+  { source: 1, externalId: 1 },
+  { unique: true, partialFilterExpression: { externalId: { $type: 'string' } } }
+);
 propertySchema.index({ title: 'text', address: 'text' });
 
 export const Property = model<IProperty>('Property', propertySchema);

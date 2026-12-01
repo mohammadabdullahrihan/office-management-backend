@@ -30,3 +30,4 @@ process.env.VAPID_PRIVATE_KEY = '';
 process.env.SMTP_HOST = '';
 process.env.SMTP_USER = '';
 process.env.SMTP_PASS = '';
+process.env.CRM_INTEGRATION_KEY = 'test-crm-integration-key';

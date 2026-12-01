@@ -48,6 +48,10 @@ export const env = {
   // run; unset means that endpoint always rejects, and local dev is
   // unaffected since server.ts still runs the in-process scheduler directly.
   cronSecret: process.env.CRON_SECRET || '',
+  // Shared secret the Princeton CRM backend presents (Authorization: Bearer ...) when it
+  // pushes data into this app — see routes/integrations.routes.ts. Unset means every
+  // /api/integrations/* call is rejected with 503, so the integration is off by default.
+  crmIntegrationKey: process.env.CRM_INTEGRATION_KEY || '',
   vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
   vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || '',
   vapidSubject: process.env.VAPID_SUBJECT || 'mailto:admin@fieldwise.app',

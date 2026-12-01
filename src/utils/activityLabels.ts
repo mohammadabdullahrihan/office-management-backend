@@ -44,6 +44,7 @@ const ACTION_LABELS: Record<string, string> = {
   'property.create': 'added a property',
   'property.update': 'updated a property',
   'property.delete': 'deleted a property',
+  'property.crm_sync': 'synced properties from the CRM',
   'tasktemplate.create': 'created a task template',
   'tasktemplate.update': 'updated a task template',
   'tasktemplate.delete': 'deleted a task template',

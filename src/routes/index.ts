@@ -18,6 +18,7 @@ import activityLogsRoutes from './activityLogs.routes';
 import cronRoutes from './cron.routes';
 import taskTemplatesRoutes from './taskTemplates.routes';
 import propertiesRoutes from './properties.routes';
+import integrationsRoutes from './integrations.routes';
 
 const router = Router();
 
@@ -40,5 +41,6 @@ router.use('/notifications', notificationsRoutes);
 router.use('/push', pushRoutes);
 router.use('/activity-logs', activityLogsRoutes);
 router.use('/cron', cronRoutes);
+router.use('/integrations', integrationsRoutes);
 
 export default router;
