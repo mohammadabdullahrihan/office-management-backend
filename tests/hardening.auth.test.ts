@@ -44,7 +44,7 @@ describe('refresh-token revocation via tokenVersion (P1-1 / P4-4)', () => {
   it.each([
     ['deactivation', { status: 'inactive' }],
     ['role change', { role: 'moderator' }],
-    ['admin password reset', { password: 'Reset12345!' }],
+    // An admin password reset is POST /users/:id/reset-password since P7-1 (tests/tempPassword.test.ts).
   ])('%s by an admin revokes the user’s refresh tokens', async (_label, patch) => {
     const admin = await createUser({ role: 'admin' });
     const { user, email, password } = await createUser();

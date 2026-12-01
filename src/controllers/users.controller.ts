@@ -17,7 +17,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { generateTempPassword } from '../utils/password';
+import { generateTempPassword, TEMP_PASSWORD_TTL_MINUTES } from '../utils/password';
 import { CreateUserInput, UpdateUserInput, importUserRowSchema } from '../validators/user.validators';
 
 const SALT_ROUNDS = 10;
@@ -143,9 +143,13 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
+  // A password is only ever set by the server (reset) or by its owner (change-password) — P7-1.
+  if (body.password !== undefined) {
+    throw ApiError.badRequest('Passwords cannot be set here. Use POST /api/users/:id/reset-password');
+  }
+
   // Changes that must end the user's existing sessions (see P1-1 / tokenVersion).
   const revokesSessions =
-    Boolean(body.password) ||
     (body.role !== undefined && isAdmin && body.role !== user.role) ||
     (body.status === 'inactive' && user.status !== 'inactive') ||
     (body.teamId !== undefined && String(body.teamId || null) !== String(user.teamId || null));
@@ -163,7 +167,6 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   if (body.status !== undefined) user.status = body.status;
   // Only admin may change role (isPrivileged-only fields are also blocked above for a self-update).
   if (body.role !== undefined && req.user!.role === 'admin') user.role = body.role;
-  if (body.password) user.passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
   if (revokesSessions) user.tokenVersion = (user.tokenVersion ?? 0) + 1;
   // Merge, not replace — omitted keys keep whatever the user already had
   // (including the schema's own per-key defaults for a brand-new document).
@@ -257,6 +260,8 @@ export const bulkImportUsers = asyncHandler(async (req: Request, res: Response) 
         role,
         teamId: teamId || null,
         status: 'active',
+        // The admin hands this password out, so the person must replace it at first sign-in (P7-1).
+        mustChangePassword: true,
       });
 
       await logActivity(req.user!.id, 'user.create', `User:${user._id}`, { email, role, via: 'bulk-import' });
@@ -269,6 +274,43 @@ export const bulkImportUsers = asyncHandler(async (req: Request, res: Response) 
   }
 
   sendSuccess(res, { created, failed }, 'Bulk import processed');
+});
+
+/**
+ * POST /api/users/:id/reset-password — admin (anyone but themselves) or a moderator (employees of their own team).
+ * The SERVER generates the temporary password (CSPRNG) and returns it once: it only signs in for
+ * TEMP_PASSWORD_TTL_MINUTES, and the session it opens is held to POST /auth/change-password (P7-1).
+ * Ends every session the user has (tokenVersion). The password is never logged.
+ */
+export const resetUserPassword = asyncHandler(async (req: Request, res: Response) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('User not found');
+
+  if (String(user._id) === req.user!.id) {
+    throw ApiError.badRequest('Use "Change password" to change your own password');
+  }
+  if (req.user!.role === 'moderator') {
+    if (!req.user!.teamId || String(user.teamId) !== String(req.user!.teamId)) {
+      throw ApiError.forbidden('You can only reset passwords of users in your own team');
+    }
+    if (user.role !== 'employee') {
+      throw ApiError.forbidden('Moderators can only reset the password of employees');
+    }
+  }
+
+  const tempPassword = generateTempPassword();
+  const expiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MINUTES * 60 * 1000);
+  user.passwordHash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
+  user.mustChangePassword = true;
+  user.tempPasswordExpiresAt = expiresAt;
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  await user.save();
+
+  await logActivity(req.user!.id, 'user.reset_password', `User:${user._id}`, { expiresAt: expiresAt.toISOString() });
+
+  // The response carries a secret: never let a proxy or the browser cache keep it.
+  res.set('Cache-Control', 'no-store');
+  sendSuccess(res, { tempPassword, expiresAt }, 'Password reset');
 });
 
 /**

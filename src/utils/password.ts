@@ -1,12 +1,13 @@
 import crypto from 'crypto';
 
+/** How long a password set by "reset password" can still be used to sign in (P7-1). */
+export const TEMP_PASSWORD_TTL_MINUTES = 5;
+
 /**
  * Generates a random temporary password (mixed case + digits, 12 chars by
- * default). Server-side counterpart of the frontend's `generateTempPassword`
- * (see office-management-frontend/src/lib/utils.jsx) — used by bulk user
- * import, where each imported row needs its own temp password generated
- * server-side rather than round-tripped from the client. Uses
- * `crypto.randomInt` (CSPRNG) rather than `Math.random`.
+ * default). Used by bulk user import and by the admin "reset password" action
+ * (POST /users/:id/reset-password), so a temporary password is never created
+ * in a browser. Uses `crypto.randomInt` (CSPRNG) rather than `Math.random`.
  */
 export function generateTempPassword(length = 12): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';

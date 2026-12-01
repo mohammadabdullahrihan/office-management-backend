@@ -8,7 +8,7 @@ import {
   getLoginOptions,
   verifyLogin,
 } from '../controllers/webauthn.controller';
-import { authenticate } from '../middleware/auth';
+import { authenticate, authenticateAllowingPasswordChange } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { requireDb } from '../middleware/requireDb';
 import { validateBody } from '../middleware/validate';
@@ -25,11 +25,12 @@ const router = Router();
 router.post('/register', authenticate, requireRole('admin'), requireDb, validateBody(registerSchema), register);
 router.post('/login', authLimiter, requireDb, validateBody(loginSchema), login);
 router.post('/refresh', requireDb, validateBody(refreshSchema), refresh);
-router.post('/logout', authenticate, logout);
-router.get('/me', authenticate, requireDb, me);
+// These three stay open to a session that must still change its temporary password (P7-1).
+router.post('/logout', authenticateAllowingPasswordChange, logout);
+router.get('/me', authenticateAllowingPasswordChange, requireDb, me);
 router.post(
   '/change-password',
-  authenticate,
+  authenticateAllowingPasswordChange,
   requireDb,
   validateBody(changePasswordSchema),
   changePassword

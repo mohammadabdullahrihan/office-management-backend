@@ -23,6 +23,7 @@ const ACTION_LABELS: Record<string, string> = {
   'user.register': 'joined the workspace',
   'user.create': 'added a new team member',
   'user.update': 'updated a team member',
+  'user.reset_password': 'reset a team member\'s password',
   'user.delete': 'removed a team member',
   'team.create': 'created a team',
   'team.update': 'updated a team',

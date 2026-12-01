@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { listUsers, getUser, createUser, updateUser, deleteUser, bulkImportUsers } from '../controllers/users.controller';
+import { listUsers, getUser, createUser, updateUser, deleteUser, bulkImportUsers, resetUserPassword } from '../controllers/users.controller';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { requireDb } from '../middleware/requireDb';
@@ -17,6 +17,8 @@ router.get('/', requireRole('admin', 'moderator'), listUsers);
 // literal route earlier is the safer convention regardless of method).
 router.post('/bulk-import', requireRole('admin'), bulkImportUsers);
 router.get('/:id', requireRole('admin', 'moderator'), getUser);
+// Who may reset whom (admin any user but self, moderator own-team employees) is decided in the controller.
+router.post('/:id/reset-password', requireRole('admin', 'moderator'), resetUserPassword);
 router.post('/', requireRole('admin'), validateBody(createUserSchema), createUser);
 // Not role-gated at the route level — a user must always be able to update
 // their *own* record (name/phone/avatar — see ProfilePage.jsx/SettingsPage.jsx's

@@ -32,6 +32,10 @@ export interface IUser extends Document {
    * `refresh`. Access tokens are unaffected and simply expire (≤15 min).
    */
   tokenVersion: number;
+  /** True after an admin reset or a bulk import (P7-1): the session is held to POST /auth/change-password. */
+  mustChangePassword: boolean;
+  /** A reset password stops working at login after this moment; null = no expiry (P7-1). */
+  tempPasswordExpiresAt?: Date | null;
   notificationPreferences?: INotificationPreferences;
   createdAt: Date;
   updatedAt: Date;
@@ -66,6 +70,8 @@ const userSchema = new Schema<IUser>(
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     avatarUrl: { type: String },
     tokenVersion: { type: Number, default: 0 },
+    mustChangePassword: { type: Boolean, default: false },
+    tempPasswordExpiresAt: { type: Date, default: null },
     notificationPreferences: { type: notificationPreferencesSchema, default: () => ({}) },
   },
   {
@@ -74,6 +80,7 @@ const userSchema = new Schema<IUser>(
       transform: (_doc, ret: Record<string, unknown>) => {
         ret.passwordHash = undefined;
         ret.tokenVersion = undefined;
+        ret.tempPasswordExpiresAt = undefined;
         ret.__v = undefined;
         return ret;
       },

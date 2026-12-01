@@ -6,6 +6,8 @@ export interface AccessTokenPayload {
   sub: string;
   role: Role;
   teamId?: string | null;
+  /** "Must change password": set while User.mustChangePassword (P7-1); `authenticate` then only lets the change-password routes through. */
+  mcp?: boolean;
 }
 
 export interface RefreshTokenPayload {
@@ -39,11 +41,17 @@ export function issueSessionTokens(user: {
   role: Role;
   teamId?: { toString(): string } | null;
   tokenVersion?: number;
+  mustChangePassword?: boolean;
 }): { accessToken: string; refreshToken: string } {
   const sub = user._id.toString();
   return {
     // `developer` has exactly admin's permissions: the token carries the effective role.
-    accessToken: signAccessToken({ sub, role: effectiveRole(user.role), teamId: user.teamId ? user.teamId.toString() : null }),
+    accessToken: signAccessToken({
+      sub,
+      role: effectiveRole(user.role),
+      teamId: user.teamId ? user.teamId.toString() : null,
+      ...(user.mustChangePassword ? { mcp: true } : {}),
+    }),
     refreshToken: signRefreshToken({ sub, tv: user.tokenVersion ?? 0 }),
   };
 }

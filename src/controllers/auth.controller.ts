@@ -67,6 +67,12 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized('Invalid email or password');
   }
 
+  // A temporary password set by an admin reset only works for a short time (P7-1). Said only after the
+  // password itself matched, so this message never confirms an account to someone who does not know it.
+  if (user.tempPasswordExpiresAt && user.tempPasswordExpiresAt.getTime() < Date.now()) {
+    throw ApiError.unauthorized('This temporary password has expired. Ask your administrator to reset it again.');
+  }
+
   const { accessToken, refreshToken } = issueSessionTokens(user);
 
   await logActivity(user._id, 'auth.login', `User:${user._id}`);
@@ -138,7 +144,9 @@ export const me = asyncHandler(async (req: Request, res: Response) => {
 /**
  * POST /api/auth/change-password — self-service, any authenticated role.
  * { currentPassword, newPassword }. Verifies currentPassword against the
- * stored hash, then updates to newPassword.
+ * stored hash, then updates to newPassword. While the account is on a temporary
+ * password (`mustChangePassword`) the new password must differ from it, and a
+ * successful change lifts the restriction (P7-1).
  */
 export const changePassword = asyncHandler(async (req: Request, res: Response) => {
   const { currentPassword, newPassword } = req.body as ChangePasswordInput;
@@ -153,7 +161,13 @@ export const changePassword = asyncHandler(async (req: Request, res: Response) =
     throw ApiError.unauthorized('Current password is incorrect');
   }
 
+  if (user.mustChangePassword && currentPassword === newPassword) {
+    throw ApiError.badRequest('Choose a password different from the temporary one');
+  }
+
   user.passwordHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
+  user.mustChangePassword = false;
+  user.tempPasswordExpiresAt = null;
   // Revokes every other device's refresh token; this device gets a fresh
   // pair below so the person who just changed their password stays signed in.
   user.tokenVersion = (user.tokenVersion ?? 0) + 1;
