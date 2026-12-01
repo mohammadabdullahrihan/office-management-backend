@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { listApartments, apartmentsSummary, apartmentsVersion } from '../controllers/apartments.controller';
+import { listApartments, getApartment, apartmentsSummary, apartmentsVersion } from '../controllers/apartments.controller';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { requireDb } from '../middleware/requireDb';
@@ -13,5 +13,6 @@ router.use(authenticate, requireDb, requireRole('admin', 'moderator'));
 router.get('/version', apartmentsVersion);
 router.get('/summary', apartmentsSummary);
 router.get('/', listApartments);
+router.get('/:id', getApartment);
 
 export default router;

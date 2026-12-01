@@ -314,7 +314,7 @@ export async function checkOverdueEscalation(now: Date = new Date()): Promise<vo
  * Finds "template" tasks (ones with a `recurrence` — see Task.ts's doc
  * comment) whose `nextRunAt` has arrived and haven't passed their
  * `endDate`, and generates one fresh Task per template: same
- * title/description/priority/tags/assignedTo/propertyId, no `recurrence` of
+ * title/description/priority/tags/assignedTo/propertyId/apartmentRecordId, no `recurrence` of
  * its own, `recurringParentId` pointing back at the template. Assignees get
  * the same "New task assigned" notification a manually-created task would.
  * The template's own `nextRunAt` is advanced by one occurrence afterward —
@@ -343,6 +343,7 @@ export async function checkRecurringTasks(now: Date = new Date()): Promise<void>
       tags: template.tags,
       assignedTo: template.assignedTo,
       propertyId: template.propertyId,
+      apartmentRecordId: template.apartmentRecordId,
       createdBy: template.createdBy,
       recurringParentId: template._id,
     });

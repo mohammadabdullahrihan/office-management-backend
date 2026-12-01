@@ -34,6 +34,9 @@ export interface ITask extends Document {
   /** Optional link to a Property (see models/Property.ts) — visits logged
    * against this task inherit it automatically (see visits.controller.ts). */
   propertyId?: Types.ObjectId | null;
+  /** Optional link to a CRM apartment (see models/CrmApartmentRecord.ts), P6-9. A task has a
+   * `propertyId` or an `apartmentRecordId`, never both. Visits inherit it like `propertyId`. */
+  apartmentRecordId?: Types.ObjectId | null;
   /**
    * Only ever set on a "template" task — the one the user actually
    * configured a repeat schedule on. A task generated FROM a template never
@@ -105,6 +108,7 @@ const taskSchema = new Schema<ITask>(
     tags: [{ type: String, trim: true }],
     attachments: [{ type: String }],
     propertyId: { type: Schema.Types.ObjectId, ref: 'Property', default: null },
+    apartmentRecordId: { type: Schema.Types.ObjectId, ref: 'CrmApartmentRecord', default: null },
     recurrence: { type: recurrenceSchema, default: null },
     recurringParentId: { type: Schema.Types.ObjectId, ref: 'Task', default: null },
     checklist: { type: [checklistItemSchema], default: [] },
@@ -119,6 +123,7 @@ const taskSchema = new Schema<ITask>(
 taskSchema.index({ status: 1 });
 taskSchema.index({ assignedTo: 1 });
 taskSchema.index({ createdBy: 1 });
+taskSchema.index({ apartmentRecordId: 1 });
 taskSchema.index({ status: 1, priority: 1 });
 taskSchema.index({ status: 1, deadline: 1 }); // deadline reminders, overdue counts
 

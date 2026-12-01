@@ -75,6 +75,7 @@ export const createVisit = asyncHandler(async (req: Request, res: Response) => {
     // Inherited, not independently settable — see Visit.ts's propertyId doc
     // comment. Keeps "visits per property" always in sync with the task.
     propertyId: task.propertyId ?? null,
+    apartmentRecordId: task.apartmentRecordId ?? null,
   });
 
   await logActivity(req.user!.id, 'task.visit', `Task:${task._id}`, { visitId: visit._id });

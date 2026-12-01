@@ -1,11 +1,14 @@
 import { Request, Response } from 'express';
 import { FilterQuery } from 'mongoose';
+import { Task, ITask } from '../models/Task';
+import { Visit } from '../models/Visit';
 import { APARTMENT_KINDS, ApartmentKind, CrmApartmentRecord, ICrmApartmentRecord } from '../models/CrmApartmentRecord';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { escapeRegex } from '../utils/crmParse';
+import { scopeTaskFilter } from '../utils/scope';
 
 const SORTS: Record<string, Record<string, 1 | -1>> = {
   newest: { date: -1, createdAt: -1 },
@@ -132,5 +135,30 @@ export const apartmentsSummary = asyncHandler(async (req: Request, res: Response
       lastSyncedAt: last?.syncedAt ?? null,
     },
     'Apartment summary'
+  );
+});
+
+/**
+ * GET /api/apartments/:id — one CRM record plus the work done against it (P6-9): how many tasks are linked to it,
+ * how many site visits were logged under those tasks, and the 5 most recently touched tasks. Counted only over the
+ * tasks the caller may see (a moderator: their own team's), so another team's task titles never leak here.
+ */
+export const getApartment = asyncHandler(async (req: Request, res: Response) => {
+  const record = await CrmApartmentRecord.findOne({ _id: req.params.id, removed: false });
+  if (!record) throw ApiError.notFound('Apartment not found');
+
+  const taskFilter: FilterQuery<ITask> = { apartmentRecordId: record._id };
+  await scopeTaskFilter(req, taskFilter);
+
+  const [taskIds, recentTasks] = await Promise.all([
+    Task.find(taskFilter).distinct('_id'),
+    Task.find(taskFilter).sort({ updatedAt: -1 }).limit(5).select('title status priority updatedAt').lean(),
+  ]);
+  const visitCount = taskIds.length > 0 ? await Visit.countDocuments({ taskId: { $in: taskIds } }) : 0;
+
+  sendSuccess(
+    res,
+    { record: { ...record.toObject(), taskCount: taskIds.length, visitCount }, recentTasks },
+    'Apartment fetched'
   );
 });

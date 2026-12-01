@@ -4,6 +4,7 @@ import { Task, ITask } from '../models/Task';
 import { ActivityLog } from '../models/ActivityLog';
 import { TaskComment } from '../models/TaskComment';
 import { Visit } from '../models/Visit';
+import { CrmApartmentRecord } from '../models/CrmApartmentRecord';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
@@ -17,6 +18,27 @@ import { assertAssignable, assertTaskAccess, scopeTaskFilter, teamMemberIds } fr
 
 /** Fields an assigned employee may change on their own task (everything else is admin/moderator-only). */
 const EMPLOYEE_EDITABLE_TASK_FIELDS = new Set<keyof UpdateTaskInput>(['status', 'attachments']);
+
+/**
+ * What a task response shows of its linked CRM apartment (P6-9): enough for a field employee to know where to
+ * go, never the owner, phone or price (those stay admin / moderator only, on /apartments).
+ */
+export const TASK_APARTMENT_SELECT = 'kind location area floor unit';
+
+/** 400 unless `id` is a CRM apartment that exists and has not been deleted in the CRM. */
+async function assertApartmentLinkable(id: string): Promise<void> {
+  const found = await CrmApartmentRecord.exists({ _id: id, removed: false });
+  if (!found) throw ApiError.badRequest('Apartment not found', [{ path: 'apartmentRecordId', message: id }]);
+}
+
+/** 400 when the task would end up linked to both a property and an apartment. */
+function assertSingleLink(propertyId: unknown, apartmentRecordId: unknown): void {
+  if (propertyId && apartmentRecordId) {
+    throw ApiError.badRequest('A task can be linked to a property or to an apartment, not both', [
+      { path: 'apartmentRecordId', message: 'Clear propertyId to link an apartment' },
+    ]);
+  }
+}
 
 /**
  * GET /api/tasks (query: status, assignee, teamId)
@@ -45,7 +67,12 @@ export const listTasks = asyncHandler(async (req: Request, res: Response) => {
   await scopeTaskFilter(req, filter);
 
   const [items, total] = await Promise.all([
-    Task.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('assignedTo', 'name email avatarUrl'),
+    Task.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('assignedTo', 'name email avatarUrl')
+      .populate('apartmentRecordId', TASK_APARTMENT_SELECT),
     Task.countDocuments(filter),
   ]);
 
@@ -87,7 +114,10 @@ export const getTask = asyncHandler(async (req: Request, res: Response) => {
   const task = await Task.findById(req.params.id);
   if (!task) throw ApiError.notFound('Task not found');
   await assertTaskAccess(task, req);
-  await task.populate('assignedTo', 'name email avatarUrl');
+  await task.populate([
+    { path: 'assignedTo', select: 'name email avatarUrl' },
+    { path: 'apartmentRecordId', select: TASK_APARTMENT_SELECT },
+  ]);
   sendSuccess(res, { task }, 'Task fetched');
 });
 
@@ -95,6 +125,8 @@ export const getTask = asyncHandler(async (req: Request, res: Response) => {
 export const createTask = asyncHandler(async (req: Request, res: Response) => {
   const { recurrence, ...body } = req.body as CreateTaskInput;
   await assertAssignable(req, body.assignedTo);
+  assertSingleLink(body.propertyId, body.apartmentRecordId);
+  if (body.apartmentRecordId) await assertApartmentLinkable(body.apartmentRecordId);
 
   const task = await Task.create({
     ...body,
@@ -121,7 +153,10 @@ export const createTask = asyncHandler(async (req: Request, res: Response) => {
   // Populate before responding — the frontend renders assignee avatars
   // straight off this response (as well as off the list endpoint), so an
   // unpopulated assignedTo here would silently blank them out.
-  await task.populate('assignedTo', 'name email avatarUrl');
+  await task.populate([
+    { path: 'assignedTo', select: 'name email avatarUrl' },
+    { path: 'apartmentRecordId', select: TASK_APARTMENT_SELECT },
+  ]);
 
   sendSuccess(res, { task }, 'Task created successfully', 201);
 });
@@ -163,6 +198,14 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
   if (body.propertyId !== undefined) {
     task.propertyId = body.propertyId ? new Types.ObjectId(body.propertyId) : null;
   }
+  if (body.apartmentRecordId !== undefined) {
+    // Only a newly chosen apartment must still exist: a task may keep one that was later deleted in the CRM.
+    if (body.apartmentRecordId && String(task.apartmentRecordId ?? '') !== body.apartmentRecordId) {
+      await assertApartmentLinkable(body.apartmentRecordId);
+    }
+    task.apartmentRecordId = body.apartmentRecordId ? new Types.ObjectId(body.apartmentRecordId) : null;
+  }
+  assertSingleLink(task.propertyId, task.apartmentRecordId);
 
   await task.save();
 
@@ -182,7 +225,10 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
   // See createTask's populate note — this response feeds the frontend's
   // task-cache patch (TaskDetailDrawer's syncTaskCache), so an unpopulated
   // assignedTo here would blank out assignee avatars after every edit.
-  await task.populate('assignedTo', 'name email avatarUrl');
+  await task.populate([
+    { path: 'assignedTo', select: 'name email avatarUrl' },
+    { path: 'apartmentRecordId', select: TASK_APARTMENT_SELECT },
+  ]);
 
   sendSuccess(res, { task }, 'Task updated successfully');
 });
