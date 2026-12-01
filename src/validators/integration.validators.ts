@@ -102,3 +102,26 @@ export type CrmApartmentRecordItem = z.infer<typeof crmApartmentRecordItemSchema
 export type CrmFinanceRecordItem = z.infer<typeof crmFinanceRecordItemSchema>;
 export type SyncCrmApartmentRecordsInput = z.infer<typeof syncCrmApartmentRecordsSchema>;
 export type SyncCrmFinanceRecordsInput = z.infer<typeof syncCrmFinanceRecordsSchema>;
+
+// ---------------------------------------------------------------------------
+// Executive data (P6-7)
+// ---------------------------------------------------------------------------
+export const crmExecutiveItemSchema = z.object({
+  externalId: z.string().trim().min(1).max(64),
+  sl: text(40),
+  name: text(200),
+  phone: text(60),
+  reference: text(300),
+  address: text(500),
+  date: isoDate,
+  extra: extraSchema.optional(),
+  removed: z.boolean().optional(),
+});
+
+export const syncCrmExecutivesSchema = z.object({
+  items: z.array(crmExecutiveItemSchema).min(1).max(CRM_RECORDS_MAX_ITEMS),
+});
+
+export type CrmExecutiveItem = z.infer<typeof crmExecutiveItemSchema>;
+export type SyncCrmExecutivesInput = z.infer<typeof syncCrmExecutivesSchema>;
+

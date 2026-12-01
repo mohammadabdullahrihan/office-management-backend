@@ -21,6 +21,7 @@ import propertiesRoutes from './properties.routes';
 import integrationsRoutes from './integrations.routes';
 import apartmentsRoutes from './apartments.routes';
 import financeRoutes from './finance.routes';
+import executivesRoutes from './executives.routes';
 
 const router = Router();
 
@@ -46,5 +47,6 @@ router.use('/cron', cronRoutes);
 router.use('/integrations', integrationsRoutes);
 router.use('/apartments', apartmentsRoutes);
 router.use('/finance', financeRoutes);
+router.use('/executives', executivesRoutes);
 
 export default router;

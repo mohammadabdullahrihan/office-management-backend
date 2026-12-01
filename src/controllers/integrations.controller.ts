@@ -8,11 +8,14 @@ import { logActivity } from '../utils/activityLog';
 import { areaOf, parseBdtAmount, parseSizeSqft } from '../utils/crmParse';
 import { CrmApartmentRecord } from '../models/CrmApartmentRecord';
 import { CrmFinanceRecord } from '../models/CrmFinanceRecord';
+import { CrmExecutive } from '../models/CrmExecutive';
 import {
   CrmApartmentRecordItem,
+  CrmExecutiveItem,
   CrmFinanceRecordItem,
   CrmPropertyItem,
   SyncCrmApartmentRecordsInput,
+  SyncCrmExecutivesInput,
   SyncCrmFinanceRecordsInput,
   SyncCrmPropertiesInput,
 } from '../validators/integration.validators';
@@ -177,6 +180,41 @@ export const syncCrmFinanceRecords = asyncHandler(async (req: Request, res: Resp
 
   await logSync(req, 'finance-records', items.length, result);
   sendSuccess(res, { received: items.length, ...result }, 'CRM finance records synced');
+});
+
+/**
+ * POST /api/integrations/crm/executives — the CRM's "Executive Data" contacts, same contract as the other
+ * record endpoints: upsert by `externalId`, `removed: true` only hides a row we already have.
+ */
+export const syncCrmExecutives = asyncHandler(async (req: Request, res: Response) => {
+  const { items } = req.body as SyncCrmExecutivesInput;
+
+  // upsertRecords keys failures by `${kind}:${externalId}`; the executives have a single kind.
+  const result = await upsertRecords<CrmExecutiveItem & { kind: string }>(
+    items.map((i) => ({ ...i, kind: 'executive' })),
+    (item) => {
+      const { externalId, date, removed, phone, sl } = item;
+      if (removed) {
+        return CrmExecutive.updateOne({ externalId }, { $set: { removed: true, syncedAt: new Date() } });
+      }
+      const set = definedOnly({
+        sl,
+        slNo: sl !== undefined ? parseSizeSqft(sl) : undefined,
+        name: item.name,
+        phone,
+        reference: item.reference,
+        address: item.address,
+        extra: item.extra,
+        crmCreatedAt: toDate(date),
+        removed: false,
+        syncedAt: new Date(),
+      });
+      return CrmExecutive.updateOne({ externalId }, { $set: set }, { upsert: true, runValidators: true });
+    }
+  );
+
+  await logSync(req, 'executives', items.length, result);
+  sendSuccess(res, { received: items.length, ...result }, 'CRM executives synced');
 });
 
 /** Same attribution as the property sync: the oldest active admin/developer (the integration has no user). */

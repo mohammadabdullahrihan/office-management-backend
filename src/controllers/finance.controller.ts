@@ -8,6 +8,7 @@ import { getPagination } from '../utils/pagination';
 import { escapeRegex } from '../utils/crmParse';
 
 const MONTHS_BACK = 12;
+const FINANCE_STATUSES = ['unpaid', 'partially', 'paid', 'converted', 'open'];
 
 function parseDate(value: unknown, name: string): Date | undefined {
   if (value === undefined || value === '') return undefined;
@@ -18,7 +19,7 @@ function parseDate(value: unknown, name: string): Date | undefined {
 
 /**
  * GET /api/finance — the CRM's money records (admin only, read-only).
- * `?kind=income|expense|invoice|payment|quote` · `?search=` (title, party, reference, project) ·
+ * `?kind=income|expense|invoice|payment|quote` · `?status=` (unpaid | partially | paid | converted | open) · `?search=` (title, party, reference, project) ·
  * `?from=&to=` (ISO dates, on the record's own date).
  */
 export const listFinance = asyncHandler(async (req: Request, res: Response) => {
@@ -30,6 +31,12 @@ export const listFinance = asyncHandler(async (req: Request, res: Response) => {
       throw ApiError.badRequest(`kind must be one of: ${FINANCE_KINDS.join(', ')}`);
     }
     filter.kind = req.query.kind as FinanceKind;
+  }
+
+  if (req.query.status !== undefined && req.query.status !== '') {
+    const status = String(req.query.status);
+    if (!FINANCE_STATUSES.includes(status)) throw ApiError.badRequest(`status must be one of: ${FINANCE_STATUSES.join(', ')}`);
+    filter.status = status;
   }
 
   const search = String(req.query.search ?? '').trim().slice(0, 100);
