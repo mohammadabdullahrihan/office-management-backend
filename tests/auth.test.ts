@@ -133,3 +133,17 @@ describe('POST /api/auth/change-password', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('developer role (alias of admin)', () => {
+  it('logs in as developer and passes admin-only guards', async () => {
+    const { email, password } = await createUser({ role: 'developer', password: 'CorrectHorse1!' });
+
+    const login = await request(app).post('/api/auth/login').send({ email, password });
+    expect(login.status).toBe(200);
+    // The stored/returned role stays "developer"; only the token's effective role is admin.
+    expect(login.body.data.user.role).toBe('developer');
+
+    const res = await request(app).get('/api/users').set(...authHeader(login.body.data.accessToken));
+    expect(res.status).toBe(200);
+  });
+});

@@ -1,7 +1,7 @@
 import { Schema, model, Document, Types } from 'mongoose';
 import { NotificationType } from './Notification';
 
-export type Role = 'admin' | 'moderator' | 'employee';
+export type Role = 'admin' | 'moderator' | 'employee' | 'developer';
 export type UserStatus = 'active' | 'inactive';
 
 /**
@@ -61,7 +61,7 @@ const userSchema = new Schema<IUser>(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     phone: { type: String, trim: true },
     passwordHash: { type: String, required: true, select: false },
-    role: { type: String, enum: ['admin', 'moderator', 'employee'], default: 'employee', required: true },
+    role: { type: String, enum: ['admin', 'moderator', 'employee', 'developer'], default: 'employee', required: true },
     teamId: { type: Schema.Types.ObjectId, ref: 'Team', default: null },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     avatarUrl: { type: String },

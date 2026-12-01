@@ -14,6 +14,11 @@ export interface RefreshTokenPayload {
   tv?: number;
 }
 
+/** `developer` is an alias of `admin` for authorization purposes. */
+export function effectiveRole(role: Role): Role {
+  return role === 'developer' ? 'admin' : role;
+}
+
 export function signAccessToken(payload: AccessTokenPayload): string {
   const options: SignOptions = { expiresIn: env.jwtAccessExpires as SignOptions['expiresIn'] };
   return jwt.sign(payload, env.jwtAccessSecret, options);
@@ -37,7 +42,8 @@ export function issueSessionTokens(user: {
 }): { accessToken: string; refreshToken: string } {
   const sub = user._id.toString();
   return {
-    accessToken: signAccessToken({ sub, role: user.role, teamId: user.teamId ? user.teamId.toString() : null }),
+    // `developer` has exactly admin's permissions: the token carries the effective role.
+    accessToken: signAccessToken({ sub, role: effectiveRole(user.role), teamId: user.teamId ? user.teamId.toString() : null }),
     refreshToken: signRefreshToken({ sub, tv: user.tokenVersion ?? 0 }),
   };
 }

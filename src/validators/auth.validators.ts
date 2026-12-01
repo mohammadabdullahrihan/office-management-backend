@@ -5,7 +5,7 @@ export const registerSchema = z.object({
   email: z.string().email('Invalid email address'),
   phone: z.string().optional(),
   password: z.string().min(6, 'Password must be at least 6 characters'),
-  role: z.enum(['admin', 'moderator', 'employee']).default('employee'),
+  role: z.enum(['admin', 'moderator', 'employee', 'developer']).default('employee'),
   teamId: z.string().nullable().optional(),
 });
 
