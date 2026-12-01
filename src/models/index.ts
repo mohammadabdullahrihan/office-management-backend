@@ -16,3 +16,5 @@ export * from './Settings';
 export * from './PushSubscription';
 export * from './WebAuthnCredential';
 export * from './WebAuthnChallenge';
+export * from './CrmApartmentRecord';
+export * from './CrmFinanceRecord';
