@@ -107,6 +107,26 @@ describe('PATCH /api/leave-requests/:id', () => {
   });
 });
 
+describe('PATCH /api/leave-requests/:id — simultaneous reviews', () => {
+  it('exactly one of two parallel reviews wins, the other gets 409, one notification', async () => {
+    const { accessToken: adminA } = await createUser({ role: 'admin' });
+    const { accessToken: adminB } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/leave-requests')
+      .set(...authHeader(empToken))
+      .send({ startDate: '2026-03-10', endDate: '2026-03-12', reason: 'Family event' });
+    const id = created.body.data.leaveRequest._id;
+
+    const [a, b] = await Promise.all([
+      request(app).patch(`/api/leave-requests/${id}`).set(...authHeader(adminA)).send({ status: 'approved' }),
+      request(app).patch(`/api/leave-requests/${id}`).set(...authHeader(adminB)).send({ status: 'rejected' }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await Notification.countDocuments({ userId: employee._id, type: 'leave_status' })).toBe(1);
+  });
+});
+
 describe('GET /api/leave-requests/balance/:target', () => {
   it('defaults new leave requests to type "casual" and reduces the balance once approved', async () => {
     const { accessToken: adminToken } = await createUser({ role: 'admin' });

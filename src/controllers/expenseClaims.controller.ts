@@ -76,26 +76,36 @@ export const reviewExpenseClaim = asyncHandler(async (req: Request, res: Respons
   const claim = await ExpenseClaim.findById(req.params.id);
   if (!claim) throw ApiError.notFound('Expense claim not found');
 
+  if (String(claim.userId) === req.user!.id) {
+    throw ApiError.forbidden('You cannot review your own expense claim');
+  }
   if (req.user!.role === 'moderator') {
     const requester = await User.findById(claim.userId);
     if (!requester || !req.user!.teamId || String(requester.teamId) !== String(req.user!.teamId)) {
       throw ApiError.forbidden('You can only review expense claims from your own team');
     }
   }
+  if (claim.status !== 'pending') {
+    throw ApiError.conflict(`This claim has already been ${claim.status}`);
+  }
 
-  claim.status = status;
-  claim.reviewedBy = new Types.ObjectId(req.user!.id);
-  await claim.save();
+  // Atomic claim: only one of two simultaneous reviews can move the claim out of `pending`.
+  const reviewed = await ExpenseClaim.findOneAndUpdate(
+    { _id: claim._id, status: 'pending' },
+    { $set: { status, reviewedBy: new Types.ObjectId(req.user!.id) } },
+    { new: true }
+  );
+  if (!reviewed) throw ApiError.conflict('This claim has already been reviewed');
 
-  await notifyUsers([claim.userId], {
+  await notifyUsers([reviewed.userId], {
     title: `Expense claim ${status}`,
-    body: `Your expense claim of ${claim.amount} was ${status}.`,
+    body: `Your expense claim of ${reviewed.amount} was ${status}.`,
     type: 'expense_status',
   });
 
-  await logActivity(req.user!.id, 'expense.review', `ExpenseClaim:${claim._id}`, { status });
+  await logActivity(req.user!.id, 'expense.review', `ExpenseClaim:${reviewed._id}`, { status });
 
-  await claim.populate('userId', 'name avatarUrl');
+  await reviewed.populate('userId', 'name avatarUrl');
 
-  sendSuccess(res, { claim }, `Expense claim ${status}`);
+  sendSuccess(res, { claim: reviewed }, `Expense claim ${status}`);
 });

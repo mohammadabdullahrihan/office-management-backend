@@ -163,4 +163,107 @@ describe('PATCH /api/attendance-corrections/:id', () => {
       .send({ status: 'rejected' });
     expect(res.status).toBe(403);
   });
+
+  it('an approved correction cannot be reviewed again (409), so it is applied to the attendance row only once', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(empToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00+06:00', reason: 'Forgot' });
+    const id = created.body.data.correctionRequest._id;
+
+    const first = await request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminToken)).send({ status: 'approved' });
+    expect(first.status).toBe(200);
+    const before = await Attendance.findOne({ userId: employee._id });
+
+    for (const status of ['approved', 'rejected']) {
+      const again = await request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminToken)).send({ status });
+      expect(again.status).toBe(409);
+    }
+
+    expect(await Attendance.countDocuments({ userId: employee._id })).toBe(1);
+    const after = await Attendance.findOne({ userId: employee._id });
+    expect(String(after!.updatedAt)).toBe(String(before!.updatedAt));
+    expect(await Notification.countDocuments({ userId: employee._id, type: 'attendance_correction_status' })).toBe(1);
+  });
+
+  it('a rejected correction cannot be turned into an approval later (409) and writes no attendance', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(empToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00+06:00', reason: 'Forgot' });
+    const id = created.body.data.correctionRequest._id;
+
+    await request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminToken)).send({ status: 'rejected' });
+    const res = await request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminToken)).send({ status: 'approved' });
+    expect(res.status).toBe(409);
+    expect(await Attendance.countDocuments({ userId: employee._id })).toBe(0);
+  });
+
+  it('an admin cannot approve their own correction (403) and no attendance is written', async () => {
+    const { user: admin, accessToken: adminToken } = await createUser({ role: 'admin' });
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(adminToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00+06:00', reason: 'Forgot' });
+
+    const res = await request(app)
+      .patch(`/api/attendance-corrections/${created.body.data.correctionRequest._id}`)
+      .set(...authHeader(adminToken))
+      .send({ status: 'approved' });
+    expect(res.status).toBe(403);
+    expect(await Attendance.countDocuments({ userId: admin._id })).toBe(0);
+  });
+
+  it('a moderator cannot approve their own correction (403) even though it is in their team', async () => {
+    const team = await createTeam('000000000000000000000000');
+    const { accessToken: modToken } = await createUser({ role: 'moderator', teamId: team._id.toString() });
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(modToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00+06:00', reason: 'Forgot' });
+
+    const res = await request(app)
+      .patch(`/api/attendance-corrections/${created.body.data.correctionRequest._id}`)
+      .set(...authHeader(modToken))
+      .send({ status: 'approved' });
+    expect(res.status).toBe(403);
+  });
+
+  it('two simultaneous approvals: exactly one wins and the attendance row is written once', async () => {
+    const { accessToken: adminA } = await createUser({ role: 'admin' });
+    const { accessToken: adminB } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(empToken))
+      .send({ date: '2026-03-10', requestedCheckIn: '2026-03-10T09:05:00+06:00', reason: 'Forgot' });
+    const id = created.body.data.correctionRequest._id;
+
+    const [a, b] = await Promise.all([
+      request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminA)).send({ status: 'approved' }),
+      request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminB)).send({ status: 'approved' }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await Attendance.countDocuments({ userId: employee._id })).toBe(1);
+    expect(await Notification.countDocuments({ userId: employee._id, type: 'attendance_correction_status' })).toBe(1);
+  });
+
+  it('a failed approval (no record, no check-in) leaves the request pending so it can still be rejected', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/attendance-corrections')
+      .set(...authHeader(empToken))
+      .send({ date: '2026-03-10', requestedCheckOut: '2026-03-10T18:00:00+06:00', reason: 'Forgot' });
+    const id = created.body.data.correctionRequest._id;
+
+    const bad = await request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminToken)).send({ status: 'approved' });
+    expect(bad.status).toBe(400);
+    const reject = await request(app).patch(`/api/attendance-corrections/${id}`).set(...authHeader(adminToken)).send({ status: 'rejected' });
+    expect(reject.status).toBe(200);
+  });
 });

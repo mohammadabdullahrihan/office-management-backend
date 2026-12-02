@@ -99,4 +99,74 @@ describe('PATCH /api/expense-claims/:id', () => {
       .send({ status: 'rejected' });
     expect(res.status).toBe(403);
   });
+
+  it('a reviewed claim cannot be reviewed again (409) and nobody is notified twice', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/expense-claims')
+      .set(...authHeader(empToken))
+      .send({ category: 'transport', amount: 200, date: '2026-03-10' });
+    const id = created.body.data.claim._id;
+
+    const first = await request(app).patch(`/api/expense-claims/${id}`).set(...authHeader(adminToken)).send({ status: 'approved' });
+    expect(first.status).toBe(200);
+
+    for (const status of ['approved', 'rejected']) {
+      const again = await request(app).patch(`/api/expense-claims/${id}`).set(...authHeader(adminToken)).send({ status });
+      expect(again.status).toBe(409);
+    }
+
+    const stored = await request(app).get('/api/expense-claims').set(...authHeader(empToken));
+    expect(stored.body.data[0].status).toBe('approved');
+    expect(await Notification.countDocuments({ userId: employee._id, type: 'expense_status' })).toBe(1);
+  });
+
+  it('an admin cannot review their own claim (403) and it stays pending', async () => {
+    const { accessToken: adminToken } = await createUser({ role: 'admin' });
+    const created = await request(app)
+      .post('/api/expense-claims')
+      .set(...authHeader(adminToken))
+      .send({ category: 'other', amount: 100, date: '2026-03-10' });
+    const id = created.body.data.claim._id;
+
+    const res = await request(app).patch(`/api/expense-claims/${id}`).set(...authHeader(adminToken)).send({ status: 'approved' });
+    expect(res.status).toBe(403);
+
+    const list = await request(app).get('/api/expense-claims').set(...authHeader(adminToken));
+    expect(list.body.data[0].status).toBe('pending');
+  });
+
+  it('a moderator cannot review their own claim (403) even though it is in their team', async () => {
+    const team = await createTeam('000000000000000000000000');
+    const { accessToken: modToken } = await createUser({ role: 'moderator', teamId: team._id.toString() });
+    const created = await request(app)
+      .post('/api/expense-claims')
+      .set(...authHeader(modToken))
+      .send({ category: 'other', amount: 100, date: '2026-03-10' });
+
+    const res = await request(app)
+      .patch(`/api/expense-claims/${created.body.data.claim._id}`)
+      .set(...authHeader(modToken))
+      .send({ status: 'approved' });
+    expect(res.status).toBe(403);
+  });
+
+  it('two simultaneous reviews: exactly one wins, the other gets 409, one notification', async () => {
+    const { accessToken: adminA } = await createUser({ role: 'admin' });
+    const { accessToken: adminB } = await createUser({ role: 'admin' });
+    const { user: employee, accessToken: empToken } = await createUser({ role: 'employee' });
+    const created = await request(app)
+      .post('/api/expense-claims')
+      .set(...authHeader(empToken))
+      .send({ category: 'transport', amount: 200, date: '2026-03-10' });
+    const id = created.body.data.claim._id;
+
+    const [a, b] = await Promise.all([
+      request(app).patch(`/api/expense-claims/${id}`).set(...authHeader(adminA)).send({ status: 'approved' }),
+      request(app).patch(`/api/expense-claims/${id}`).set(...authHeader(adminB)).send({ status: 'rejected' }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await Notification.countDocuments({ userId: employee._id, type: 'expense_status' })).toBe(1);
+  });
 });

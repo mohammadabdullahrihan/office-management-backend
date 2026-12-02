@@ -99,25 +99,29 @@ export const reviewLeaveRequest = asyncHandler(async (req: Request, res: Respons
     throw ApiError.conflict(`This request has already been ${leaveRequest.status}`);
   }
 
-  leaveRequest.status = status;
-  leaveRequest.reviewedBy = new Types.ObjectId(req.user!.id);
-  await leaveRequest.save();
+  // Atomic claim: only one of two simultaneous reviews can move the request out of `pending`.
+  const reviewed = await LeaveRequest.findOneAndUpdate(
+    { _id: leaveRequest._id, status: 'pending' },
+    { $set: { status, reviewedBy: new Types.ObjectId(req.user!.id) } },
+    { new: true }
+  );
+  if (!reviewed) throw ApiError.conflict('This request has already been reviewed');
 
-  await notifyUsers([leaveRequest.userId], {
+  await notifyUsers([reviewed.userId], {
     title: `Leave request ${status}`,
-    body: `Your leave request from ${leaveRequest.startDate.toDateString()} to ${leaveRequest.endDate.toDateString()} was ${status}.`,
+    body: `Your leave request from ${reviewed.startDate.toDateString()} to ${reviewed.endDate.toDateString()} was ${status}.`,
     type: 'leave_status',
   });
 
-  await logActivity(req.user!.id, 'leave.review', `LeaveRequest:${leaveRequest._id}`, { status });
+  await logActivity(req.user!.id, 'leave.review', `LeaveRequest:${reviewed._id}`, { status });
 
   // Not currently read by the frontend (it just invalidates and refetches
   // the populated list), but populate anyway — same latent trap as the
   // tasks controller's unpopulated-response bug if a future caller ever
   // reads this response directly instead of refetching.
-  await leaveRequest.populate('userId', 'name avatarUrl');
+  await reviewed.populate('userId', 'name avatarUrl');
 
-  sendSuccess(res, { leaveRequest }, `Leave request ${status}`);
+  sendSuccess(res, { leaveRequest: reviewed }, `Leave request ${status}`);
 });
 
 /**
