@@ -32,6 +32,8 @@ export function isPushEnabled(): boolean {
 export interface PushPayload {
   title: string;
   body: string;
+  /** Notification type; the service worker forwards it to open tabs so they can refresh the right lists. */
+  type?: string;
 }
 
 /**
@@ -48,7 +50,7 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
     const subscriptions = await PushSubscription.find({ userId });
     if (subscriptions.length === 0) return;
 
-    const body = JSON.stringify({ title: payload.title, body: payload.body });
+    const body = JSON.stringify({ title: payload.title, body: payload.body, type: payload.type });
 
     await Promise.all(
       subscriptions.map(async (sub) => {

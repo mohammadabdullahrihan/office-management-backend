@@ -8,7 +8,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { notifyUsers } from '../utils/notify';
+import { notifyUsers, taskReviewerIds } from '../utils/notify';
 import { assertTaskAccess } from '../utils/scope';
 import { CreateCommentInput } from '../validators/task.validators';
 
@@ -73,6 +73,25 @@ export const createComment = asyncHandler(async (req: Request, res: Response) =>
       body: `On task "${task.title}": ${text.slice(0, 140)}`,
       type: 'comment_mention',
     });
+  }
+
+  // Who else should hear about this comment. An employee's comment goes to the
+  // people who review the task; an admin's or moderator's goes to the assignees
+  // (an employee never saw the feedback on their work before). People who were
+  // @mentioned already got their own notification above.
+  const alreadyTold = new Set([...mentions.map(String), req.user!.id]);
+  if (req.user!.role === 'employee') {
+    const reviewers = (await taskReviewerIds(task, req.user!.id)).filter((id) => !alreadyTold.has(id));
+    await notifyUsers(reviewers, {
+      title: 'New comment on a task',
+      body: `On task "${task.title}": ${text.slice(0, 140)}`,
+      type: 'task_updated',
+    });
+  } else {
+    await notifyUsers(
+      task.assignedTo.map(String).filter((id) => !alreadyTold.has(id)),
+      { title: 'New comment on your task', body: `On task "${task.title}": ${text.slice(0, 140)}`, type: 'task_updated' }
+    );
   }
 
   await logActivity(req.user!.id, 'task.comment', `Task:${task._id}`, { commentId: comment._id });

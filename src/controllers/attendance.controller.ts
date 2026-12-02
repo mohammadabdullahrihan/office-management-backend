@@ -1,17 +1,15 @@
 import { Request, Response } from 'express';
-import { FilterQuery, Types } from 'mongoose';
+import { FilterQuery } from 'mongoose';
 import { Attendance, IAttendance } from '../models/Attendance';
 import { Settings } from '../models/Settings';
 import { User } from '../models/User';
-import { Team } from '../models/Team';
 import { Visit } from '../models/Visit';
-import { Notification } from '../models/Notification';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { sendPushToUser } from '../services/push';
+import { activeAdminIds, notifyUsers, teamModeratorIds } from '../utils/notify';
 import { CheckInInput, CheckOutInput } from '../validators/attendance.validators';
 import { dayBounds, getBusinessCalendar, parseRangeParam, wallClockOnDate, businessDateKey } from '../utils/businessTime';
 import { assertUserInScope, myTeamMemberIds } from '../utils/scope';
@@ -136,23 +134,17 @@ async function notifyEarlyCheckout(userId: string): Promise<void> {
   const employee = await User.findById(userId).select('name teamId').lean();
   if (!employee) return;
 
-  const recipientIds = new Set<string>((await User.find({ role: 'admin', status: 'active' }).distinct('_id')).map((id: Types.ObjectId) => id.toString()));
-
-  if (employee.teamId) {
-    const team = await Team.findById(employee.teamId).select('moderatorId').lean();
-    if (team?.moderatorId) recipientIds.add(team.moderatorId.toString());
-  }
+  const recipientIds = new Set<string>(await activeAdminIds());
+  for (const id of await teamModeratorIds(employee.teamId)) recipientIds.add(id);
   // Don't notify the employee about their own checkout.
   recipientIds.delete(userId);
-  if (recipientIds.size === 0) return;
 
-  const title = 'Early check-out';
-  const body = `${employee.name as string} checked out early today.`;
-  const ids = Array.from(recipientIds);
-
-  await Notification.insertMany(ids.map((id) => ({ userId: id, title, body, type: 'checkin_reminder' as const })));
-  ids.forEach((id) => {
-    sendPushToUser(id, { title, body }).catch(() => undefined);
+  // Through notifyUsers so each recipient's notification preferences apply
+  // (this used to insert Notification rows directly and ignore them).
+  await notifyUsers(recipientIds, {
+    title: 'Early check-out',
+    body: `${employee.name as string} checked out early today.`,
+    type: 'checkin_reminder',
   });
 }
 

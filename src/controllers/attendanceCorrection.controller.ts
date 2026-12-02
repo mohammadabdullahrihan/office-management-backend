@@ -8,7 +8,8 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { notifyUsers } from '../utils/notify';
+import { notifyUsers, notifyRequestReviewers } from '../utils/notify';
+import { myTeamMemberIds } from '../utils/scope';
 import { getBusinessCalendar, parseRangeParam } from '../utils/businessTime';
 import {
   CreateAttendanceCorrectionInput,
@@ -29,6 +30,12 @@ export const createCorrectionRequest = asyncHandler(async (req: Request, res: Re
     status: 'pending',
   });
 
+  await notifyRequestReviewers(req.user!.id, (name) => ({
+    title: 'Attendance correction request',
+    body: `${name} asked to correct their attendance for ${date}.`,
+    type: 'attendance_correction_status',
+  }));
+
   await logActivity(req.user!.id, 'attendance.correction_request', `AttendanceCorrectionRequest:${correctionRequest._id}`);
 
   sendSuccess(res, { correctionRequest }, 'Attendance correction request submitted successfully', 201);
@@ -47,8 +54,8 @@ export const listCorrectionRequests = asyncHandler(async (req: Request, res: Res
   if (req.user!.role === 'employee') {
     filter.userId = req.user!.id;
   } else if (req.user!.role === 'moderator') {
-    const teamUserIds = await User.find({ teamId: req.user!.teamId }).distinct('_id');
-    filter.userId = { $in: teamUserIds };
+    // myTeamMemberIds is [] for a moderator with no team; `{ teamId: null }` would match every team-less user.
+    filter.userId = { $in: await myTeamMemberIds(req) };
   } else if (req.query.userId) {
     filter.userId = req.query.userId;
   }
@@ -78,7 +85,7 @@ export const reviewCorrectionRequest = asyncHandler(async (req: Request, res: Re
 
   if (req.user!.role === 'moderator') {
     const requester = await User.findById(correction.userId);
-    if (!requester || String(requester.teamId) !== String(req.user!.teamId)) {
+    if (!requester || !req.user!.teamId || String(requester.teamId) !== String(req.user!.teamId)) {
       throw ApiError.forbidden('You can only review attendance corrections from your own team');
     }
   }

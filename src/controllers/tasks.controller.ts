@@ -10,7 +10,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { notifyUsers } from '../utils/notify';
+import { notifyUsers, notifyTaskReviewers } from '../utils/notify';
 import { advanceRecurrence } from '../utils/recurrence';
 import { getBusinessCalendar } from '../utils/businessTime';
 import { CreateTaskInput, UpdateTaskInput } from '../validators/task.validators';
@@ -184,6 +184,7 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
   }
 
   const previousAssignees = task.assignedTo.map((id) => id.toString());
+  const previousStatus = task.status;
 
   if (body.title !== undefined) task.title = body.title;
   if (body.description !== undefined) task.description = body.description;
@@ -217,6 +218,34 @@ export const updateTask = asyncHandler(async (req: Request, res: Response) => {
       title: 'New task assigned',
       body: `You have been assigned to: ${task.title}`,
       type: 'task_assigned',
+    });
+  }
+
+  // An employee submitting work (moving it to review/done) must reach the
+  // people who review it; before this nobody was told, so submitted work sat
+  // unnoticed until someone opened the board.
+  if (
+    req.user!.role === 'employee' &&
+    task.status !== previousStatus &&
+    (task.status === 'review' || task.status === 'done')
+  ) {
+    const submittedAs = task.status === 'review' ? 'submitted for review' : 'marked as done';
+    await notifyTaskReviewers(task, req.user!.id, (actorName) => ({
+      title: task.status === 'review' ? 'Task submitted for review' : 'Task completed',
+      body: `${actorName} ${submittedAs}: ${task.title}`,
+      type: 'task_updated',
+    }));
+  }
+
+  // The other direction: an admin or moderator moving someone's task (sent
+  // back to In progress, approved to Done) must reach the assignees. Newly
+  // added assignees already got "New task assigned", so skip them.
+  if (req.user!.role !== 'employee' && task.status !== previousStatus) {
+    const toTell = task.assignedTo.map(String).filter((id) => id !== req.user!.id && previousAssignees.includes(id));
+    await notifyUsers(toTell, {
+      title: 'Task status changed',
+      body: `"${task.title}" was moved to ${task.status.replace('_', ' ')}.`,
+      type: 'task_updated',
     });
   }
 

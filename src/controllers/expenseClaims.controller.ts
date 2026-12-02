@@ -7,7 +7,8 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
-import { notifyUsers } from '../utils/notify';
+import { notifyUsers, notifyRequestReviewers } from '../utils/notify';
+import { myTeamMemberIds } from '../utils/scope';
 import { CreateExpenseClaimInput, ReviewExpenseClaimInput } from '../validators/expenseClaims.validators';
 
 /** POST /api/expense-claims — any authenticated user claims an expense for themselves. */
@@ -19,6 +20,12 @@ export const createExpenseClaim = asyncHandler(async (req: Request, res: Respons
     userId: req.user!.id,
     status: 'pending',
   });
+
+  await notifyRequestReviewers(req.user!.id, (name) => ({
+    title: 'Expense claim',
+    body: `${name} submitted an expense claim of ${claim.amount}.`,
+    type: 'expense_status',
+  }));
 
   await logActivity(req.user!.id, 'expense.claim', `ExpenseClaim:${claim._id}`, { amount: claim.amount });
 
@@ -38,8 +45,8 @@ export const listExpenseClaims = asyncHandler(async (req: Request, res: Response
   if (req.user!.role === 'employee') {
     filter.userId = req.user!.id;
   } else if (req.user!.role === 'moderator') {
-    const teamUserIds = await User.find({ teamId: req.user!.teamId }).distinct('_id');
-    filter.userId = { $in: teamUserIds };
+    // myTeamMemberIds is [] for a moderator with no team; `{ teamId: null }` would match every team-less user.
+    filter.userId = { $in: await myTeamMemberIds(req) };
   } else if (req.query.userId) {
     filter.userId = req.query.userId;
   }
@@ -71,7 +78,7 @@ export const reviewExpenseClaim = asyncHandler(async (req: Request, res: Respons
 
   if (req.user!.role === 'moderator') {
     const requester = await User.findById(claim.userId);
-    if (!requester || String(requester.teamId) !== String(req.user!.teamId)) {
+    if (!requester || !req.user!.teamId || String(requester.teamId) !== String(req.user!.teamId)) {
       throw ApiError.forbidden('You can only review expense claims from your own team');
     }
   }

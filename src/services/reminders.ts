@@ -4,10 +4,9 @@ import { Task } from '../models/Task';
 import { Attendance } from '../models/Attendance';
 import { Visit } from '../models/Visit';
 import { User } from '../models/User';
-import { Team } from '../models/Team';
 import { NotificationType } from '../models/Notification';
 import { ReminderLog } from '../models/ReminderLog';
-import { notifyUsers } from '../utils/notify';
+import { notifyUsers, teamModeratorIds } from '../utils/notify';
 import { logActivity } from '../utils/activityLog';
 import { advanceRecurrence } from '../utils/recurrence';
 // Settings is owned by another agent working in parallel in this same
@@ -148,11 +147,6 @@ async function getAdminIds(): Promise<Types.ObjectId[]> {
   return User.find({ role: 'admin', status: 'active' }).distinct('_id');
 }
 
-async function getModeratorIdForTeam(teamId: Types.ObjectId | null | undefined): Promise<Types.ObjectId | null> {
-  if (!teamId) return null;
-  const team = await Team.findById(teamId).select('moderatorId').lean();
-  return team?.moderatorId ?? null;
-}
 
 async function notifyRecipients(
   recipientIds: Iterable<string>,
@@ -397,9 +391,8 @@ async function checkLateCheckinReminders(): Promise<void> {
     const employee = await User.findById(record.userId).select('name teamId').lean();
 
     if (employee) {
-      const moderatorId = await getModeratorIdForTeam(employee.teamId);
       const recipientIds = new Set<string>(adminIds.map((id) => id.toString()));
-      if (moderatorId) recipientIds.add(moderatorId.toString());
+      for (const id of await teamModeratorIds(employee.teamId)) recipientIds.add(id);
 
       await notifyRecipients(
         recipientIds,
@@ -468,9 +461,8 @@ async function checkMissedCheckinReminders(now: Date = new Date()): Promise<void
     const alreadyLogged = await ReminderLog.exists({ type: 'missed_checkin', userId: employee._id, date: today });
     if (alreadyLogged) continue;
 
-    const moderatorId = await getModeratorIdForTeam(employee.teamId);
     const recipientIds = new Set<string>(adminIds.map((id) => id.toString()));
-    if (moderatorId) recipientIds.add(moderatorId.toString());
+    for (const id of await teamModeratorIds(employee.teamId)) recipientIds.add(id);
 
     // eslint-disable-next-line no-await-in-loop
     await notifyRecipients(

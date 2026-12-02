@@ -8,7 +8,7 @@ import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
 import { myTeamMemberIds } from '../utils/scope';
-import { notifyUsers } from '../utils/notify';
+import { notifyUsers, notifyRequestReviewers } from '../utils/notify';
 import { computeLeaveBalance } from '../utils/leaveBalance';
 import { CreateLeaveRequestInput, ReviewLeaveRequestInput } from '../validators/attendance.validators';
 
@@ -39,6 +39,12 @@ export const createLeaveRequest = asyncHandler(async (req: Request, res: Respons
     type,
     status: 'pending',
   });
+
+  await notifyRequestReviewers(req.user!.id, (name) => ({
+    title: 'Leave request',
+    body: `${name} requested leave${type ? ` (${type})` : ''} and is waiting for approval.`,
+    type: 'leave_status',
+  }));
 
   await logActivity(req.user!.id, 'leave.request', `LeaveRequest:${leaveRequest._id}`);
 

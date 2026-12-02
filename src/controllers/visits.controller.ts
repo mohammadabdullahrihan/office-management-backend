@@ -6,6 +6,7 @@ import { sendPaginated, sendSuccess } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { getPagination } from '../utils/pagination';
 import { logActivity } from '../utils/activityLog';
+import { notifyTaskReviewers } from '../utils/notify';
 import { assertTaskAccess } from '../utils/scope';
 import { CreateVisitInput, UpdateVisitInput } from '../validators/task.validators';
 
@@ -77,6 +78,14 @@ export const createVisit = asyncHandler(async (req: Request, res: Response) => {
     propertyId: task.propertyId ?? null,
     apartmentRecordId: task.apartmentRecordId ?? null,
   });
+
+  if (req.user!.role === 'employee') {
+    await notifyTaskReviewers(task, req.user!.id, (actorName) => ({
+      title: 'Site visit report',
+      body: `${actorName} logged a site visit on: ${task.title}`,
+      type: 'task_updated',
+    }));
+  }
 
   await logActivity(req.user!.id, 'task.visit', `Task:${task._id}`, { visitId: visit._id });
 
